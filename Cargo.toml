@@ -12,8 +12,8 @@ resolver = "3"
 default-members = ["crates/server", "crates/core", "crates/app"]
 
 [workspace.package]
-# 版はここだけに書く。初めの release（0.1.0）までは 0.0.0。
-version = "0.0.0"
+# 版はここだけに書く（上げ方は docs/src/release.md）。
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"

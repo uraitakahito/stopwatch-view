@@ -3297,7 +3297,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stopwatch-view"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "actions_stopwatch_client",
  "aws-smithy-http-client",
@@ -3320,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "stopwatch-view-app"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "eframe",
@@ -3341,7 +3341,7 @@ dependencies = [
 
 [[package]]
 name = "stopwatch-view-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",

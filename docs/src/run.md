@@ -1,15 +1,92 @@
 # 動かす
 
-今は、手元で試す動かし方だけを書きます。container で動かす手順は、v0.1.0 を出す時に足します（container の名は `stopwatch-view`、port は `8820`）。
+Apple Container（`container` CLI）で、release の image を動かします。host（stopwatch-view を動かす環境）の `127.0.0.1` だけに出し、LAN にもインターネットにも開きません。
+
+| 物 | 値 |
+|---|---|
+| image | `ghcr.io/uraitakahito/stopwatch-view:latest`（いちばん新しい版。版ごとの名 `ghcr.io/uraitakahito/stopwatch-view:v<version>` も在り、release に digest があります。arm64） |
+| container | `stopwatch-view`（`127.0.0.1:8820` → 中の 8820。メモリは Apple Container の下限の 200 MiB、CPU は 1） |
+| URL | host のブラウザから `http://127.0.0.1:8820/`（画面） |
+| data | 無い（DB も volume も持たない。鍵も token も持たない） |
+| 記録 | `container logs stopwatch-view`（起きた時の行・止める合図・断った要求の行・actions-stopwatch に聞けなかった時の行） |
 
 ## 設定
 
-設定は環境変数 2 つです。形が違えば、訳を出して起きません。空の値は、書かないのと同じです。
+設定は環境変数 2 つです。起きる時に 1 度読み、形が違えば、訳を出して起きません。空の値は、書かないのと同じです。
 
 | 名 | 中身 | 既定 |
 |---|---|---|
-| `STOPWATCH_VIEW_LISTEN` | 待ち受ける所。port を `0` にすると、空いた port を OS が選び、起きた時の記録の行に出る | `127.0.0.1:8820` |
-| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の聞く先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[画面が読む API](api.md)）が問われた時に聞く（起きる時には聞かない） | `http://127.0.0.1:8809` |
+| `STOPWATCH_VIEW_LISTEN` | 待ち受ける所。port を `0` にすると、空いた port を OS が選び、起きた時の記録の行に出る | `127.0.0.1:8820`（image の中では `0.0.0.0:8820`。image の既定のままでよい） |
+| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の聞く先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[画面が読む API](api.md)）が問われた時に聞く（起きる時には聞かない） | `http://127.0.0.1:8809`（container の外で動かす時だけ届く） |
+
+- container の中の `127.0.0.1` は container 自身で、host の port には届きません。container で動かす時は、actions-stopwatch の container の名で `STOPWATCH_VIEW_UPSTREAM=http://actions-stopwatch.box:8809` と書きます（既定の network では、Apple Container の DNS が domain `box` の名を答えます。domain の付かない名では届きません）。
+- actions-stopwatch は、`Host` が `127.0.0.1`・`localhost` でない要求を断ります。stopwatch-view は、聞く時の `Host` をいつも `127.0.0.1` にするので、container の名で聞いても断られません。
+
+## 起こす
+
+初めて作る時の 2 行です。もう `stopwatch-view` の container が在る時は打ちません（名と口がぶつかって止まります）。止まっているだけなら下の「止める・起こし直す」の `container start`、版を替えるなら「版を上げる」です。`container system start` の後に打ちます。
+
+```sh
+container image pull ghcr.io/uraitakahito/stopwatch-view:latest
+container run -d --name stopwatch-view -p 127.0.0.1:8820:8820 -m 200M -c 1 -e STOPWATCH_VIEW_UPSTREAM=http://actions-stopwatch.box:8809 ghcr.io/uraitakahito/stopwatch-view:latest
+```
+
+`latest` は、いちばん新しい版（rc でない）を指す名で、版を出すたびに、release の workflow が終わった時に替わります。版を決めて起こすなら、`latest` を `v<version>`（例 `v0.1.0`）に替えて打ちます。起こした版は「確かめる」の 2 の `version` で見ます。
+
+- actions-stopwatch より先に起こしてもかまいません（起きる時には聞かないので起き、画面は読めるまで訳を出します）。
+
+> [!WARNING]
+> `-p` には必ず `127.0.0.1:` を書きます。`-p 8820:8820` と書くと LAN に開きます。
+
+## 止める・起こし直す
+
+```sh
+container stop stopwatch-view
+container start stopwatch-view
+```
+
+- host を起こし直すと止まったままになります。`container system start` の後に `container start stopwatch-view` を打ち、「確かめる」をします。
+
+## 版を上げる
+
+新しい版は、GitHub の [release](https://github.com/uraitakahito/stopwatch-view/releases) に出ます。data を持たないので、写しも移行も要りません。止めてから起こすまでの間は、画面が開けません。
+
+1. 今の版を見る: `curl -fsS http://127.0.0.1:8820/healthz` の `version`。
+2. [CHANGELOG.md](https://github.com/uraitakahito/stopwatch-view/blob/main/CHANGELOG.md) の、今の版より後から上げる版までの節を読みます。各節の「動かし方」の行に、その版に上げる時に替える物（image・設定・container の名・口）を書いてあります。替える物があれば、5 の命令をそれに合わせます。
+3. image を取り、digest を見ます:
+
+   ```sh
+   container image pull ghcr.io/uraitakahito/stopwatch-view:latest
+   container image inspect ghcr.io/uraitakahito/stopwatch-view:latest | grep -o '"digest" *: *"sha256:[0-9a-f]*"'   # release の digest がこの中にあるか
+   ```
+
+   上げる版を決めて取るなら、`latest` を `v<version>` に替えます（5 も同じ字にします）。release の digest は、`container image inspect` の `variants` の中の `digest` に出ます（`container image list` に出る digest は、Apple Container が付ける別の値です）。無ければ、起こしません。
+4. 止めて消します:
+
+   ```sh
+   container stop stopwatch-view
+   container delete stopwatch-view
+   ```
+
+5. 新しい版で、「起こす」の `container run` を打ちます（3 で `v<version>` を取ったなら、末尾の `latest` も同じ字に替えます）。
+6. 「確かめる」の 1〜4 をします。2 の `version` が上げた版なら、上がっています。
+7. 開いたままのブラウザの画面を読み込み直します。
+
+## 戻す
+
+前の版で、「版を上げる」の 3〜7 をします（data を持たないので、戻す物はありません）。3 と 5 の `latest` は戻す先の版 `v<version>` に替えます（`latest` はいちばん新しい版を指すので、前の版になりません）。
+
+## 確かめる
+
+1. `container list` で `stopwatch-view` が `running`。
+2. `curl -fsS http://127.0.0.1:8820/healthz` が `{"now":"…","status":"ok","version":"<version>","web":"built"}` の中身を返す（`version` が起こした版。**`web` が `built`**: 埋め込んだ画面が build した物。`placeholder` なら、画面の入っていない image）。これは stopwatch-view 自身が生きているかで、actions-stopwatch には聞きません。
+3. `lsof -nP -iTCP:8820 -sTCP:LISTEN` が `127.0.0.1:8820` だけを出す（`*:` で始まる行があれば LAN に開いている）。
+4. ブラウザで `http://127.0.0.1:8820/` を開き、時間の帯が出る（[画面](screen.md)）。読めない訳が出る時は、`container logs stopwatch-view` を読みます。頭の行は `stopwatch-view <version> listen=0.0.0.0:8820 upstream=http://actions-stopwatch.box:8809` です。
+
+## 決まり
+
+- **出すのは host の `127.0.0.1` だけ**: `-p` には必ず `127.0.0.1:` を書きます（上の「起こす」の注意）。container の中では `0.0.0.0:8820` で待ち受けますが、外へ出すのは host の `127.0.0.1:8820` だけです。
+- **公開する写しは、作り物のデータから**: 本・README・PR に載せる画面の写しは、ブラウザの試験の偽の actions-stopwatch（`e2e/stub.mjs`。repo・workflow・題の名はみな作り物）に向けた画面から撮ります。動かしている actions-stopwatch に向けた画面は、測っている repo の名や commit の題が出るので、公開する所に載せません。偽の actions-stopwatch は `cd e2e && STUB_LISTEN=127.0.0.1:18809 node stub.mjs` で起こし、下の「手元で試す」の命令に `STOPWATCH_VIEW_UPSTREAM=http://127.0.0.1:18809` を足して向けます。
 
 ## 手元で試す
 
@@ -26,11 +103,11 @@ STOPWATCH_VIEW_LISTEN=127.0.0.1:18820 cargo run --bin stopwatch-view-server
 
 ```sh
 curl -s http://127.0.0.1:18820/healthz
-# {"now":"…","status":"ok","version":"0.0.0","web":"built"}
+# {"now":"…","status":"ok","version":"0.1.0","web":"built"}
 ```
 
 起きた時の記録の行には、版・待ち受ける所・聞く先が出ます。
 
 ```text
-stopwatch-view 0.0.0 listen=127.0.0.1:18820 upstream=http://127.0.0.1:8809
+stopwatch-view 0.1.0 listen=127.0.0.1:18820 upstream=http://127.0.0.1:8809
 ```
