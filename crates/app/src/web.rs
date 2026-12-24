@@ -6,7 +6,8 @@
 //!   読まない（見えるようになったら描き直す）。
 //! - 条件が替わったら、URL の `#` を書き替える（戻るの履歴を増やさない。窓を掴んでいる間は書かない）。
 //! - 画面の今の状態を、`document.body` の `data-` の欄に書く（`data-state`・`data-drawn`・`data-probe`・`data-probe-run`・
-//!   `data-selected`・`data-window`・`data-panel`・`data-panel-jobs`・`data-panel-url`。ブラウザの試験が読む）。
+//!   `data-selected`・`data-window`・`data-panel`・`data-panel-jobs`・`data-panel-url`・`data-view`・`data-cards`・
+//!   `data-line-probe`・`data-line-repo`・`data-tab-probe`。ブラウザの試験が読む）。
 //! - run の板の「GitHub で開く」は、新しい tab で開く（`noopener`。開いた tab から、この画面に触らせない）。
 //! - 起こしたら canvas に focus を置く（URL の `#…&run=` で板を開いた時も、Esc で閉じられる。egui は canvas の key だけを聞く）。
 //! - 次に読む時（15 秒）と、新しい run が出てくる間（0.1 秒ごと）だけ描き直しを求める。ほかの間は止まっている。
@@ -342,6 +343,12 @@ fn write(status: &Status) {
         ("panel", status.panel.to_owned()),
         ("panelJobs", status.panel_jobs.to_string()),
         ("panelUrl", status.panel_url.clone()),
+        // `lineProbe`・`lineRepo`・`tabProbe` は、属性の名では `data-line-probe`・`data-line-repo`・`data-tab-probe`。
+        ("view", status.view.to_owned()),
+        ("cards", status.cards.to_string()),
+        ("lineProbe", status.line_probe.clone()),
+        ("lineRepo", status.line_repo.clone()),
+        ("tabProbe", status.tab_probe.clone()),
     ] {
         if let Err(error) = data.set(name, &value) {
             log::warn!("data-{name} を書けない: {error:?}");

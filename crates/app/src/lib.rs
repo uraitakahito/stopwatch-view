@@ -1,11 +1,13 @@
 //! stopwatch-view の画面（egui）。WebAssembly にして、server が配る。
 //!
-//! 今あるのは、時間の帯の画面（A）と、選んだ run を開く板。速さの移りの画面（移り）は、後の版で足す。
+//! 見方は 2 つ: 時間の帯の画面（帯。選んだ run を開く板も）と、速さの移りの画面（移り）。上の札で替える（替える動きは無い）。
 //! - [`App`]: 画面の状態。HTTP を持たない: 読む物を [`App::requests`] で出し、答えを [`App::answered`] で受ける（ブラウザでは
 //!   `web` が読む）。今の時刻も外から渡す（[`App::set_now`]）。だから native の試験が、答えを渡して画面を見られる。
 //!   字と部品は egui が描き、その下に描く板と形は [`Scene`] にして出す（[`App::scene`]）。
 //! - [`timeline`] は、答えと窓と画面の大きさから、板・形・字・当たりを置く純な関数。決まりの数は芯
 //!   （`stopwatch_view_core::timeline`）に在る。
+//! - [`trends`] は、`/api/trends` の答えと画面の大きさから、移りの画面の札・図・字・押す所を置く純な関数。日の並び・並べる順・
+//!   repo の日の中ほど（帯の画面の行の線）は芯（`stopwatch_view_core::trends`）に在る。
 //! - [`run`] は、`/api/runs/{id}` の答えと画面の大きさから、run の板の形・字・押す所を置く純な関数。job と step の並びは芯
 //!   （`stopwatch_view_core::run`）に在る。
 //! - [`scene`] は、光の段が描く物（形・板・面）の、ただの値。
@@ -15,7 +17,7 @@
 //! - `web`（wasm の時だけ）: ブラウザの入口。JavaScript（`boot.js`）が呼ぶ `WebHandle`。
 //!
 //! 動きは、新しい run が出てくる時の 0.4 秒だけ（濃さ 0・0.35・0.75・1 と、輪）。動きを減らす設定
-//! （`prefers-reduced-motion`）では、それも無い。ほかの間は止まっていて、描き直し続けない。
+//! （`prefers-reduced-motion`）では、それも無い。ほかの間は止まっていて、描き直し続けない（移りの画面には動きが無い）。
 pub mod bench;
 // GPU で動かす所（light/run.rs）は wasm の時だけ在り、native では段の表を試験だけが読む。
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -24,21 +26,25 @@ pub mod run;
 pub mod scene;
 pub mod theme;
 pub mod timeline;
+pub mod trends;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
 use std::collections::{BTreeSet, HashMap};
 
-use egui::{Rect, RichText};
-use stopwatch_view_core::api::{ReposAnswer, RunAnswer, RunRow, TimelinesAnswer};
+use egui::{Pos2, Rect, RichText};
+use stopwatch_view_core::api::{
+    ReposAnswer, RunAnswer, RunRow, TimelinesAnswer, TrendDay, TrendsAnswer,
+};
 use stopwatch_view_core::run::outdated;
 use stopwatch_view_core::timeline::{
     DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, duration_text, next_long_wait,
     parse_rfc3339, rfc3339, times,
 };
+use stopwatch_view_core::trends::{day_bounds, local_days, repo_days};
 
 pub use scene::Scene;
-use timeline::{Input, Layout, Text, layout, result_text};
+use timeline::{Bar, Input, Layout, Text, layout, result_text};
 
 /// 開いている間、`/api/timelines` を読み直す間（ミリ秒）。隠れた tab では読まない（ブラウザが描くのを止める）。
 pub const POLL_MS: f64 = 15_000.0;
@@ -47,11 +53,37 @@ pub const POLL_MS: f64 = 15_000.0;
 pub const OVERVIEW_MS: f64 = 300_000.0;
 pub const REPOS_MS: f64 = 300_000.0;
 
+/// 移りの答え（今に終わる 8 日。帯の画面の行の線にも使う）を読み直す間（ミリ秒）。読めなければ 15 秒後。
+pub const TRENDS_MS: f64 = 300_000.0;
+
+/// 移りの画面で、札の段を 1 段送るホイールの量（点）。
+const ROW_SCROLL: f32 = 60.0;
+
 /// 新しい run が出てくる長さ（ミリ秒）。
 pub const APPEAR_MS: f64 = 400.0;
 
 /// 8 日の帯の区切りの数（1 時間ごと）。
 const OVERVIEW_BINS: usize = 8 * 24;
+
+/// 見方。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum View {
+    /// 時間の帯（帯）。
+    #[default]
+    Timeline,
+    /// 速さの移り（移り）。
+    Trends,
+}
+
+impl View {
+    /// URL の `#` の `view=` の字。
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Timeline => "timeline",
+            Self::Trends => "trends",
+        }
+    }
+}
 
 /// 画面が server に読みに行く物。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -67,6 +99,8 @@ pub enum Request {
     Overview { window: Window },
     /// `/api/runs/{id}`（開いた run の板）。
     Run { id: i64 },
+    /// `/api/trends`（今に終わる 8 日。移りの画面と、帯の画面の行の線）。repo は絞らない（絞りは画面がする）。
+    Trends { window: Window, offset_minutes: i32 },
 }
 
 impl Request {
@@ -89,6 +123,13 @@ impl Request {
             Self::Timelines { window, repo } => format!("/api/timelines?{}", query(window, repo)),
             Self::Overview { window } => format!("/api/timelines?{}", query(window, &None)),
             Self::Run { id } => format!("/api/runs/{id}"),
+            Self::Trends {
+                window,
+                offset_minutes,
+            } => format!(
+                "/api/trends?{}&offset={offset_minutes}",
+                query(window, &None)
+            ),
         }
     }
 }
@@ -112,6 +153,15 @@ pub struct Status {
     /// run の板に出している試みの job の数と、GitHub の画面（読めていなければ 0 と空）。
     pub panel_jobs: usize,
     pub panel_url: String,
+    /// 見方（`timeline`・`trends`）。
+    pub view: &'static str,
+    /// 移りの画面の、絞りに合う札の数（帯の画面では 0）。
+    pub cards: usize,
+    /// 帯の画面の、初めの repo の行の線（押すと移りの画面へ）の点（`x,y`）と、その repo（無ければ空）。
+    pub line_probe: String,
+    pub line_repo: String,
+    /// もう一方の見方の札の点（`x,y`）。
+    pub tab_probe: String,
 }
 
 /// 読んだ run（id ごとに、memory に控える）。
@@ -144,6 +194,7 @@ impl RunEntry {
 /// 画面。
 #[derive(Debug)]
 pub struct App {
+    view: View,
     window: Window,
     /// 窓が今に付いて動くか（窓を動かすと外れる）。
     live: bool,
@@ -192,9 +243,20 @@ pub struct App {
     all_steps: bool,
     /// run の板の「GitHub で開く」を押した時の行き先（ブラウザが新しい tab で開き、取り去る）。
     open: Option<String>,
-    /// 最後に描いた枚: 帯の画面の置き方と、run の板と、両方を合わせた形。
+    /// 移りの答え・読めなかった訳・読んでいるか・最後に読めた時刻・次に読んでよい時刻（読めなかった時に待つ）。
+    trends: Option<TrendsAnswer>,
+    trends_failure: Option<String>,
+    trends_asking: bool,
+    trends_at: Option<f64>,
+    trends_retry_at: f64,
+    /// 移りの画面で、札をみな出すか・上に出す段・まだ段を送っていないホイールの量。
+    expanded: bool,
+    first_row: usize,
+    scrolled: f32,
+    /// 最後に描いた枚: 帯の画面の置き方と、run の板と、移りの画面の置き方と、合わせた形。
     layout: Layout,
     panel: Option<run::Placed>,
+    trends_layout: Option<trends::Placed>,
     scene: Scene,
 }
 
@@ -224,6 +286,7 @@ fn repo_name(text: &str) -> bool {
 
 impl App {
     /// URL の `#`（`hash`）・今（UNIX の時刻。ミリ秒）・その地の時刻の、UTC から東への分で起こす。
+    /// `view=trends` なら移りの画面、ほかは帯の画面。
     /// `from` と `to` が読めればその窓（1 分〜8 日に収める）、無ければ今に終わる 6 時間（今に付いて動く）。
     pub fn starting(hash: &str, now_ms: f64, offset_minutes: i32) -> Self {
         let p = params(hash);
@@ -237,6 +300,11 @@ impl App {
             _ => None,
         };
         Self {
+            view: if p.get("view") == Some(&"trends") {
+                View::Trends
+            } else {
+                View::Timeline
+            },
             window: given.unwrap_or_else(|| Window::latest(now, DEFAULT_WINDOW_SECONDS)),
             live: given.is_none(),
             repo: p
@@ -271,10 +339,47 @@ impl App {
             job: None,
             all_steps: false,
             open: None,
+            trends: None,
+            trends_failure: None,
+            trends_asking: false,
+            trends_at: None,
+            trends_retry_at: 0.0,
+            expanded: false,
+            first_row: 0,
+            scrolled: 0.0,
             layout: Layout::default(),
             panel: None,
+            trends_layout: None,
             scene: Scene::default(),
         }
+    }
+
+    /// 今の見方。
+    pub fn view(&self) -> View {
+        self.view
+    }
+
+    /// 見方を替える（すぐに替える。動きは無い）。
+    fn set_view(&mut self, view: View) {
+        self.view = view;
+    }
+
+    /// 絞った repo。
+    pub fn repo(&self) -> Option<&str> {
+        self.repo.as_deref()
+    }
+
+    /// repo を絞る（無ければ外す）。替えたら、窓の答えを読み直し（その答えでは、新しい run を動かさない）、移りの画面の段を
+    /// 初めに戻す。
+    fn set_repo(&mut self, repo: Option<String>) {
+        if repo == self.repo {
+            return;
+        }
+        self.repo = repo;
+        self.loaded = None;
+        self.loaded_live = false;
+        self.first_row = 0;
+        self.scrolled = 0.0;
     }
 
     /// 動きを減らす設定（`prefers-reduced-motion`）。立っていれば、新しい run も、すぐに出す。
@@ -338,6 +443,28 @@ impl App {
             self.repos_asking = true;
             out.push(Request::Repos);
         }
+        // 窓・8 日の帯・run の板は、帯の画面の時だけ読む。
+        if self.view == View::Timeline {
+            self.timeline_requests(&mut out);
+        }
+        if !self.trends_asking
+            && self.now_ms >= self.trends_retry_at
+            && self
+                .trends_at
+                .is_none_or(|at| self.now_ms - at >= TRENDS_MS)
+        {
+            self.trends_asking = true;
+            out.push(Request::Trends {
+                window: Window::latest(now, MAX_WINDOW_SECONDS),
+                offset_minutes: (self.offset / 60) as i32,
+            });
+        }
+        out
+    }
+
+    /// 帯の画面が読む物: 窓・8 日の帯・run の板。
+    fn timeline_requests(&mut self, out: &mut Vec<Request>) {
+        let now = self.now();
         let want = self.window.request();
         let covered = self.loaded.is_some_and(|l| l.covers(&want));
         let stale = self.now_ms - self.loaded_at >= POLL_MS;
@@ -371,7 +498,6 @@ impl App {
                 out.push(Request::Run { id });
             }
         }
-        out
     }
 
     /// 読んだ答え（HTTP の状態の番号と本文。届かなければ状態は 0）を受ける。
@@ -388,8 +514,12 @@ impl App {
                     Err(_) => self.repos_retry_at = self.now_ms + POLL_MS,
                 }
             }
-            Request::Timelines { window, .. } => {
+            Request::Timelines { window, repo } => {
                 self.asking = None;
+                // 読んでいる間に repo の絞りを替えた答えは捨てる（次の枚で読み直す）。
+                if *repo != self.repo {
+                    return;
+                }
                 match read::<TimelinesAnswer>(status, body) {
                     Ok(answer) => {
                         self.loaded = Some(*window);
@@ -434,6 +564,21 @@ impl App {
                     Err(why) => {
                         entry.failure = Some(why);
                         entry.at = self.now_ms;
+                    }
+                }
+            }
+            Request::Trends { .. } => {
+                self.trends_asking = false;
+                match read::<TrendsAnswer>(status, body) {
+                    Ok(answer) => {
+                        self.trends = Some(answer);
+                        self.trends_failure = None;
+                        self.trends_at = Some(self.now_ms);
+                    }
+                    // 前の答えが在れば、それを出したまま。どちらも 15 秒後に読み直す。
+                    Err(why) => {
+                        self.trends_failure = Some(why);
+                        self.trends_retry_at = self.now_ms + POLL_MS;
                     }
                 }
             }
@@ -519,8 +664,85 @@ impl App {
                 .filter(|_| self.answer.is_some())
                 .map(|_| (self.loaded_at / 1000.0).floor() as i64),
             reserve,
+            repo: self.repo.as_deref(),
+            lines: &self.lines(),
         };
         layout(&input, screen)
+    }
+
+    /// repo ごとの、移りの答えの日の並びの、run の秒の中ほど（帯の画面の行の線。移りの答えが無ければ空）。
+    fn lines(&self) -> HashMap<String, Vec<Option<i64>>> {
+        let Some(answer) = &self.trends else {
+            return HashMap::new();
+        };
+        let slots = local_days(
+            answer.from.unix_timestamp(),
+            answer.to.unix_timestamp(),
+            answer.offset_minutes,
+        );
+        repo_days(&answer.days)
+            .into_iter()
+            .map(|(repo, by_day)| {
+                let values = slots.iter().map(|d| by_day.get(d).copied()).collect();
+                (repo, values)
+            })
+            .collect()
+    }
+
+    /// 移りの画面を置く。
+    fn place_trends(&self, screen: Rect) -> trends::Placed {
+        let input = trends::Input {
+            answer: self.trends.as_ref(),
+            repo: self.repo.as_deref(),
+            expanded: self.expanded,
+            first_row: self.first_row,
+            failure: self.trends_failure.as_deref(),
+        };
+        trends::place(&input, screen)
+    }
+
+    /// 移りの画面の点（答えの `days` の番号）の日を窓にして、その repo に絞った帯の画面へ。
+    fn open_day(&mut self, k: usize) {
+        let Some(answer) = &self.trends else {
+            return;
+        };
+        let Some(day) = answer.days.get(k) else {
+            return;
+        };
+        let Some((from, to)) = day_bounds(&day.day, answer.offset_minutes) else {
+            return;
+        };
+        let repo = day.repo.clone();
+        self.set_repo(Some(repo));
+        self.window = Window { from, to };
+        self.live = false;
+        self.loaded_live = false;
+        self.set_view(View::Timeline);
+    }
+
+    /// 上の段の札: 見方の札で見方を替え、repo の札の「すべて」で絞りを外す。
+    fn bar_input(&mut self, ui: &mut egui::Ui, bar: &Bar) {
+        for (k, view) in [View::Timeline, View::Trends].into_iter().enumerate() {
+            let tab = ui
+                .interact(
+                    bar.tabs[k],
+                    egui::Id::unique(("tab", k)),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if tab.clicked() {
+                self.set_view(view);
+            }
+        }
+        if let Some(rect) = bar.all {
+            let all = ui
+                .interact(rect, egui::Id::unique("repo-all"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("repo の絞りを外す");
+            if all.clicked() {
+                self.set_repo(None);
+            }
+        }
     }
 
     /// run の板を置く（選んだ run が無ければ無い）。
@@ -572,8 +794,100 @@ impl App {
             .show(ui, |ui| self.screen(ui));
     }
 
+    /// 1 枚: 今の見方の部品で押す・掴むを受け、その後の見方を描く（見方を替えた枚も、替えた後の見方を描く）。
     fn screen(&mut self, ui: &mut egui::Ui) {
         let screen = ui.max_rect();
+        match self.view {
+            View::Timeline => {
+                let kept = self.timeline_input(ui, screen);
+                match self.view {
+                    View::Timeline => self.draw_timeline(ui, screen, kept),
+                    View::Trends => self.draw_trends(ui, screen, None),
+                }
+            }
+            View::Trends => {
+                let kept = self.trends_input(ui, screen);
+                match self.view {
+                    View::Trends => self.draw_trends(ui, screen, kept),
+                    View::Timeline => self.draw_timeline(ui, screen, None),
+                }
+            }
+        }
+    }
+
+    /// 移りの画面の、押す・送る: 上の段の札・「ほか N 個」・ホイールで段を送る・点を押してその日の帯へ・点に重ねて中身。
+    /// 何も替わらなければ、置いた物を返す（描く時に置き直さない）。
+    fn trends_input(&mut self, ui: &mut egui::Ui, screen: Rect) -> Option<trends::Placed> {
+        let placed = self.place_trends(screen);
+        let before = (
+            self.view,
+            self.repo.clone(),
+            self.expanded,
+            placed.first_row,
+        );
+        self.first_row = placed.first_row;
+        self.bar_input(ui, &placed.bar);
+        if let Some(rect) = placed.more
+            && ui
+                .interact(rect, egui::Id::unique("more-cards"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+        {
+            self.expanded = !self.expanded;
+            self.first_row = 0;
+            self.scrolled = 0.0;
+        }
+        let grid = ui.interact(placed.grid, egui::Id::unique("cards"), egui::Sense::click());
+        if grid.hovered() && placed.rows > placed.visible_rows {
+            self.scrolled += ui.input(|i| i.smooth_scroll_delta.y);
+            let last = placed.rows - placed.visible_rows;
+            while self.scrolled <= -ROW_SCROLL {
+                self.scrolled += ROW_SCROLL;
+                self.first_row = (self.first_row + 1).min(last);
+            }
+            while self.scrolled >= ROW_SCROLL {
+                self.scrolled -= ROW_SCROLL;
+                self.first_row = self.first_row.saturating_sub(1);
+            }
+        }
+        let hovered = grid.hover_pos().and_then(|pos| placed.point(pos));
+        if hovered.is_some() {
+            grid.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if grid.clicked()
+            && let Some(k) = grid
+                .interact_pointer_pos()
+                .and_then(|pos| placed.point(pos))
+        {
+            self.open_day(k);
+        }
+        let after = (self.view, self.repo.clone(), self.expanded, self.first_row);
+        if after != before {
+            return None;
+        }
+        if let Some(day) = hovered.and_then(|k| self.trends.as_ref()?.days.get(k)) {
+            let day = day.clone();
+            grid.on_hover_ui_at_pointer(|ui| day_tooltip(ui, &day));
+        }
+        Some(placed)
+    }
+
+    /// 移りの画面を描く（`kept` が無ければ置き直す）。
+    fn draw_trends(&mut self, ui: &mut egui::Ui, screen: Rect, kept: Option<trends::Placed>) {
+        let placed = kept.unwrap_or_else(|| self.place_trends(screen));
+        for t in &placed.texts {
+            put(ui, t);
+        }
+        self.scene = placed.scene.clone();
+        self.trends_layout = Some(placed);
+    }
+
+    /// 帯の画面の、押す・掴む。何も替わらなければ、置いた物を返す（描く時に置き直さない）。
+    fn timeline_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Rect,
+    ) -> Option<(Layout, Option<run::Placed>)> {
         let before = (
             self.window,
             self.selected,
@@ -581,9 +895,11 @@ impl App {
             self.job,
             self.all_steps,
             self.runs.len(),
+            self.view,
+            self.repo.clone(),
         );
-        let mut placed = self.place(screen);
-        let mut panel = self.place_panel(screen);
+        let placed = self.place(screen);
+        let panel = self.place_panel(screen);
         // 重ねた run の板の上に指が在る間は、下の帯の画面に、寄せ・動かし・重ねた中身を渡さない。
         let pointer = ui.input(|i| i.pointer.hover_pos());
         let over_panel = panel
@@ -663,12 +979,18 @@ impl App {
                 self.select(Some(id));
             }
         }
-        ui.interact(
-            placed.next_tab,
-            egui::Id::unique("next-tab"),
-            egui::Sense::hover(),
-        )
-        .on_hover_text("次の版");
+        self.bar_input(ui, &placed.bar);
+        // repo の行の右の端の線: 押すと、その repo に絞った移りの画面へ（帯の板より後に置くので、こちらが受ける）。
+        for (k, (rect, repo)) in placed.lines.iter().enumerate() {
+            let line = ui
+                .interact(*rect, egui::Id::unique(("line", k)), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("移りで、この repo を見る");
+            if line.clicked() && !over_panel {
+                self.set_repo(Some(repo.clone()));
+                self.set_view(View::Trends);
+            }
+        }
         self.dragging = lanes.dragged() || strip.dragged();
         // run の板（帯の部品より後に置くので、重ねた時は板が上で受ける）: 押す所と、Esc で閉じる。
         if let Some(p) = &panel {
@@ -708,11 +1030,14 @@ impl App {
             self.job,
             self.all_steps,
             self.runs.len(),
+            self.view,
+            self.repo.clone(),
         );
+        // 替わったら、描く時に置き直す（替わった後の見方で）。
         if after != before {
-            placed = self.place(screen);
-            panel = self.place_panel(screen);
-        } else if !over_panel
+            return None;
+        }
+        if !over_panel
             && let Some(pos) = lanes.hover_pos()
             && let Some(k) = placed.hit(pos)
         {
@@ -720,6 +1045,18 @@ impl App {
             let now = self.now();
             lanes.on_hover_ui_at_pointer(|ui| tooltip(ui, &row, now));
         }
+        Some((placed, panel))
+    }
+
+    /// 帯の画面と run の板を描く（`kept` が無ければ置き直す）。
+    fn draw_timeline(
+        &mut self,
+        ui: &mut egui::Ui,
+        screen: Rect,
+        kept: Option<(Layout, Option<run::Placed>)>,
+    ) {
+        let (placed, panel) =
+            kept.unwrap_or_else(|| (self.place(screen), self.place_panel(screen)));
         let mut scene = placed.scene.clone();
         match &panel {
             // 重ねた板の下の字は、板の高さの所だけ板の左で切り、みな淡くする。
@@ -778,11 +1115,20 @@ impl App {
         &self.layout
     }
 
+    /// 最後に描いた枚の、移りの画面の置き方（まだ描いていなければ無い）。
+    pub fn trends_layout(&self) -> Option<&trends::Placed> {
+        self.trends_layout.as_ref()
+    }
+
     /// 今の条件の URL の `#`（`#view=timeline&repo=&from=&to=&run=`。今に付いて動く窓では、`from`・`to` を書かない）。
+    /// 移りの画面では `#view=trends&repo=`。
     pub fn hash(&self) -> String {
-        let mut hash = "#view=timeline".to_owned();
+        let mut hash = format!("#view={}", self.view.name());
         if let Some(repo) = &self.repo {
             hash.push_str(&format!("&repo={repo}"));
+        }
+        if self.view == View::Trends {
+            return hash;
         }
         if !self.live
             && let (Some(from), Some(to)) = (rfc3339(self.window.from), rfc3339(self.window.to))
@@ -802,12 +1148,30 @@ impl App {
 
     /// 今の状態。
     pub fn status(&self) -> Status {
-        let state = match (&self.answer, &self.failure) {
-            (Some(_), None) => "ready",
-            (Some(_), Some(_)) => "stale",
-            (None, Some(_)) => "error",
-            (None, None) => "loading",
+        let shown = match self.view {
+            View::Timeline => (self.answer.is_some(), self.failure.is_some()),
+            View::Trends => (self.trends.is_some(), self.trends_failure.is_some()),
         };
+        let state = match shown {
+            (true, false) => "ready",
+            (true, true) => "stale",
+            (false, true) => "error",
+            (false, false) => "loading",
+        };
+        let point = |p: Pos2| format!("{},{}", p.x.round(), p.y.round());
+        let other = match self.view {
+            View::Timeline => 1,
+            View::Trends => 0,
+        };
+        let bar = match (&self.view, &self.trends_layout) {
+            (View::Trends, Some(t)) => t.bar,
+            _ => self.layout.bar,
+        };
+        let line = self
+            .layout
+            .lines
+            .first()
+            .filter(|_| self.view == View::Timeline);
         let (probe, probe_run) = self
             .layout
             .probe
@@ -841,6 +1205,18 @@ impl App {
                 .as_ref()
                 .and_then(|p| p.url.clone())
                 .unwrap_or_default(),
+            view: self.view.name(),
+            cards: match (&self.view, &self.trends_layout) {
+                (View::Trends, Some(t)) => t.cards,
+                _ => 0,
+            },
+            line_probe: line.map(|(r, _)| point(r.center())).unwrap_or_default(),
+            line_repo: line.map(|(_, repo)| repo.clone()).unwrap_or_default(),
+            tab_probe: if bar.tabs[other].is_positive() {
+                point(bar.tabs[other].center())
+            } else {
+                String::new()
+            },
         }
     }
 }
@@ -876,6 +1252,25 @@ fn put(ui: &mut egui::Ui, t: &Text) {
             .selectable(false)
             .wrap_mode(egui::TextWrapMode::Extend),
     );
+}
+
+/// 移りの図の点の中身（重ねた時）: 日・試みの数・run の秒の中ほどと遅い 1 割・待ちの中ほど・落ちた数。
+fn day_tooltip(ui: &mut egui::Ui, day: &TrendDay) {
+    let workflow = day.workflow.rsplit('/').next().unwrap_or(&day.workflow);
+    ui.label(RichText::new(format!("{workflow} ・ {}", day.day)).color(theme::MUTE));
+    ui.label(format!(
+        "中ほど {} ・ 遅い 1 割 {}",
+        duration_text(day.median_duration_seconds),
+        duration_text(day.p90_duration_seconds)
+    ));
+    let wait = day
+        .median_wait_seconds
+        .map_or_else(|| "分からない".to_owned(), duration_text);
+    ui.label(format!(
+        "{} 本 ・ 待ちの中ほど {wait} ・ 落ちた {} 本",
+        day.count, day.failures
+    ));
+    ui.label(RichText::new("押すと、この日の帯へ").color(theme::MUTE));
 }
 
 /// run の中身（重ねた時）: workflow・題・branch・待ち・長さ・結果。

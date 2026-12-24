@@ -1,0 +1,541 @@
+//! 速さの移りの画面（移り）の置き方。`/api/trends` の答えと画面の大きさから、光の段が描く物（[`Scene`]）と、egui が上に描く
+//! 字（[`Text`]）と、押す所を作る純な関数（[`place`]）。日の並び・並べる順・変わりの字・縦の上の端は芯
+//! （[`stopwatch_view_core::trends`]）に在る。
+//!
+//! - 上の段: 帯の画面と同じ（[`top_bar`]。移りの札に下線）。期間の字は、repo の数と 8 日の初めと終わりの日。
+//! - (repo, workflow) ごとにガラスの札 1 枚。期間の試みの数の多い順に、既定は上から [`TOP_CARDS`] 枚（幅が [`LAPTOP`] 点より
+//!   広ければ 3 列、以下なら 2 列）。下の「ほか N 個 ▾」で、みなを出す。入りきらない段は、ホイールで 1 段ずつ送る。
+//! - 札: repo の名（小さく）と workflow の file の名、大きな数（終わりの日の run の秒の中ほど）、その下に初めの日からの変わり
+//!   （`▲ +12.3 %`。色だけで分けない）と「待ち 中ほど 9秒」。図: 日ごとの run の秒の中ほどの線と点（試みが 5 つより少ない日は
+//!   中抜きの点）、その後ろに遅い 1 割（p90）までの淡い面、待ちの中ほどの細い琥珀色の点線（縦は待ちだけの上の端。右に「待ち」）、
+//!   下に日の目盛り（初めと終わりに `MM-DD`）と、落ちた試みの在る日の「×」。
+//! - 点を押すと、その日（その地の 00:00〜24:00）を窓にして、その repo に絞った帯の画面へ。
+use std::collections::{BTreeSet, HashMap};
+
+use egui::{Align2, Pos2, Rect, pos2, vec2};
+use stopwatch_view_core::api::{TrendDay, TrendSummary, TrendsAnswer};
+use stopwatch_view_core::timeline::duration_text;
+use stopwatch_view_core::trends::{
+    MIN_RUNS_FOR_CHANGE, busiest, change_text, local_days, nice_ceiling,
+};
+
+use crate::View;
+use crate::scene::{Area, Instance, Kind, Panel, Scene};
+use crate::theme;
+use crate::timeline::{Bar, LAPTOP, Text, offset_text, text, top_bar};
+
+/// 既定で出す札の数（3 列なら 3 段）。
+pub const TOP_CARDS: usize = 9;
+
+/// 札の板の上の端と、下の説明の行の高さ（点）。
+const TOP: f32 = 72.0;
+const FOOT: f32 = 40.0;
+
+/// 札の内の余白（点）と、右に「待ち」を書く幅。
+const PAD: f32 = 20.0;
+const WAIT_LABEL: f32 = 30.0;
+
+/// 変わりに色を付ける境（%）。これより小さい変わりは、控えめな字の色。
+const CHANGE_COLOR: f64 = 10.0;
+
+/// 画面に描く物の入力。
+#[derive(Clone, Copy, Debug)]
+pub struct Input<'a> {
+    pub answer: Option<&'a TrendsAnswer>,
+    /// 絞った repo。
+    pub repo: Option<&'a str>,
+    /// みなを出すか（でなければ、上から [`TOP_CARDS`] 枚）。
+    pub expanded: bool,
+    /// 上に出す段の番号（入りきらない時に、ホイールで送る）。
+    pub first_row: usize,
+    /// 読めなかった訳（答えが無い時に出す）。
+    pub failure: Option<&'a str>,
+}
+
+/// 図の点 1 つ（押すと、その日の帯の画面へ）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub rect: Rect,
+    /// 答えの `days` の番号。
+    pub day: usize,
+}
+
+/// 置いた結果。
+#[derive(Clone, Debug)]
+pub struct Placed {
+    pub scene: Scene,
+    pub texts: Vec<Text>,
+    pub bar: Bar,
+    /// 札を並べる所（ホイールで段を送る）。
+    pub grid: Rect,
+    /// 絞りに合う札の数と、そのうち出す札（既定は上から [`TOP_CARDS`] 枚）の数と、描いた札の数。
+    pub cards: usize,
+    pub listed: usize,
+    pub drawn: usize,
+    /// 出す札の段の数と、入る段の数と、上に出した段の番号（送りすぎを戻した物）。
+    pub rows: usize,
+    pub visible_rows: usize,
+    pub first_row: usize,
+    /// 「ほか N 個 ▾」・「上から 9 個に戻す ▴」（札が [`TOP_CARDS`] 枚より多い時だけ）。
+    pub more: Option<Rect>,
+    pub points: Vec<Point>,
+}
+
+impl Placed {
+    /// 点 `pos` の上の、図の点（答えの `days` の番号）。
+    pub fn point(&self, pos: Pos2) -> Option<usize> {
+        self.points
+            .iter()
+            .find(|p| p.rect.contains(pos))
+            .map(|p| p.day)
+    }
+}
+
+/// 列の数: 幅が [`LAPTOP`] 点より広ければ 3、以下なら 2。
+pub fn columns(width: f32) -> usize {
+    if width > LAPTOP { 3 } else { 2 }
+}
+
+/// 画面 `screen` に置く。
+pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
+    let (w, h) = (screen.width(), screen.height());
+    let o = screen.min;
+    let mut scene = Scene::default();
+    let mut texts = Vec::new();
+
+    // 絞りに合う札を、期間の試みの数の多い順に。
+    let (summaries, days): (&[TrendSummary], &[TrendDay]) =
+        input.answer.map_or((&[], &[]), |a| (&a.summaries, &a.days));
+    let order: Vec<usize> = busiest(summaries, days)
+        .into_iter()
+        .filter(|&k| input.repo.is_none_or(|r| summaries[k].repo == r))
+        .collect();
+    let slots: Vec<String> = input.answer.map_or_else(Vec::new, |a| {
+        local_days(
+            a.from.unix_timestamp(),
+            a.to.unix_timestamp(),
+            a.offset_minutes,
+        )
+    });
+
+    // ---- 上の段 ----
+    let mut period = match input.answer {
+        Some(a) => {
+            // 札は数の順なので、同じ repo が離れて並ぶ。
+            let repos: BTreeSet<&str> = order.iter().map(|&k| summaries[k].repo.as_str()).collect();
+            let short = |d: Option<&String>| d.and_then(|d| d.get(5..)).unwrap_or("").to_owned();
+            format!(
+                "{} repo ・ 8 日（{}〜{}・{}）",
+                repos.len(),
+                short(slots.first()),
+                short(slots.last()),
+                offset_text(i64::from(a.offset_minutes) * 60)
+            )
+        }
+        None => "8 日".to_owned(),
+    };
+    if input.answer.is_some_and(|a| a.truncated) {
+        period.push_str(" ・ 行の上限で切った（終わりの側が欠けている）");
+    }
+    let bar = top_bar(
+        &mut scene,
+        &mut texts,
+        screen,
+        View::Trends,
+        period,
+        input.repo,
+    );
+
+    // ---- 札 ----
+    let cols = columns(w);
+    let grid = Rect::from_min_max(
+        pos2(o.x + 24.0, o.y + TOP),
+        pos2(o.x + w - 24.0, o.y + h - FOOT),
+    );
+    let visible_rows = if grid.height() >= 600.0 { 3 } else { 2 };
+    let listed = if input.expanded {
+        order.len()
+    } else {
+        order.len().min(TOP_CARDS)
+    };
+    let rows = listed.div_ceil(cols);
+    let first_row = input.first_row.min(rows.saturating_sub(visible_rows));
+    let cw = grid.width() / cols as f32;
+    let ch = grid.height() / visible_rows as f32;
+    // (repo, workflow) ごとの日（答えの `days` の番号）。
+    let mut by_pair: HashMap<(&str, &str), Vec<usize>> = HashMap::new();
+    for (k, d) in days.iter().enumerate() {
+        by_pair
+            .entry((d.repo.as_str(), d.workflow.as_str()))
+            .or_default()
+            .push(k);
+    }
+    let mut points = Vec::new();
+    let mut drawn = 0;
+    for (i, &k) in order.iter().take(listed).enumerate() {
+        let (row, col) = (i / cols, i % cols);
+        if row < first_row || row >= first_row + visible_rows {
+            continue;
+        }
+        let rect = Rect::from_min_size(
+            pos2(
+                grid.min.x + cw * col as f32 + 6.0,
+                grid.min.y + ch * (row - first_row) as f32 + 6.0,
+            ),
+            vec2(cw - 12.0, ch - 12.0),
+        );
+        let s = &summaries[k];
+        let mine = by_pair
+            .get(&(s.repo.as_str(), s.workflow.as_str()))
+            .map_or(&[][..], Vec::as_slice);
+        card(
+            &mut scene,
+            &mut texts,
+            &mut points,
+            rect,
+            s,
+            days,
+            mine,
+            &slots,
+        );
+        drawn += 1;
+    }
+    if order.is_empty() {
+        let (message, color) = match (input.answer, input.failure) {
+            (None, Some(why)) => (format!("読めません: {why}"), theme::RED),
+            (None, None) => ("読んでいます…".to_owned(), theme::MUTE),
+            (Some(_), _) => match input.repo {
+                Some(_) => (
+                    "この repo には、この 8 日に終わった run がありません".to_owned(),
+                    theme::MUTE,
+                ),
+                None => (
+                    "この 8 日に終わった run はありません".to_owned(),
+                    theme::MUTE,
+                ),
+            },
+        };
+        texts.push(text(
+            grid.center(),
+            Align2::CENTER_CENTER,
+            message,
+            14.0,
+            color,
+        ));
+    }
+
+    // ---- 下の行: 図の見方・送りの字・「ほか N 個」 ----
+    let foot_y = o.y + h - FOOT / 2.0;
+    texts.push(text(
+        pos2(o.x + 30.0, foot_y),
+        Align2::LEFT_CENTER,
+        "線 = 日ごとの run の秒の中ほど ・ 面 = 遅い 1 割（p90）まで ・ 中抜きの点 = その日の run が 5 本より少ない ・ 点線 = 待ちの中ほど ・ × = 落ちた",
+        11.0,
+        theme::MUTE,
+    ));
+    let mut more = None;
+    let mut right = o.x + w - 30.0;
+    if order.len() > TOP_CARDS {
+        let label = if input.expanded {
+            format!("上から {TOP_CARDS} 個に戻す ▴")
+        } else {
+            format!("ほか {} 個 ▾", order.len() - TOP_CARDS)
+        };
+        let width = label.chars().count() as f32 * 11.0 + 24.0;
+        let rect = Rect::from_min_max(
+            pos2(right - width, foot_y - 14.0),
+            pos2(right, foot_y + 14.0),
+        );
+        scene.panels.push(Panel { rect, round: 14.0 });
+        texts.push(text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            12.0,
+            theme::ACCENT,
+        ));
+        more = Some(rect);
+        right = rect.min.x - 12.0;
+    }
+    if rows > visible_rows {
+        let first = first_row * cols + 1;
+        let last = ((first_row + visible_rows) * cols).min(listed);
+        texts.push(text(
+            pos2(right, foot_y),
+            Align2::RIGHT_CENTER,
+            format!("{first}〜{last} 個目 / {listed} 個（ホイールで送る）"),
+            11.0,
+            theme::MUTE,
+        ));
+    }
+
+    Placed {
+        scene,
+        texts,
+        bar,
+        grid,
+        cards: order.len(),
+        listed,
+        drawn,
+        rows,
+        visible_rows,
+        first_row,
+        more,
+        points,
+    }
+}
+
+/// 札 1 枚。`mine` は、この (repo, workflow) の日（`days` の番号。日の順）。`slots` は、期間の日の並び。
+#[allow(clippy::too_many_arguments)]
+fn card(
+    scene: &mut Scene,
+    texts: &mut Vec<Text>,
+    points: &mut Vec<Point>,
+    rect: Rect,
+    s: &TrendSummary,
+    days: &[TrendDay],
+    mine: &[usize],
+    slots: &[String],
+) {
+    scene.panels.push(Panel { rect, round: 16.0 });
+    let repo = s.repo.rsplit('/').next().unwrap_or(&s.repo);
+    let workflow = s.workflow.rsplit('/').next().unwrap_or(&s.workflow);
+    texts.push(text(
+        rect.min + vec2(PAD, 22.0),
+        Align2::LEFT_CENTER,
+        repo,
+        11.0,
+        theme::MUTE,
+    ));
+    texts.push(text(
+        rect.min + vec2(PAD, 44.0),
+        Align2::LEFT_CENTER,
+        workflow,
+        15.0,
+        theme::FG,
+    ));
+    let right = rect.max.x - PAD;
+    texts.push(text(
+        pos2(right, rect.min.y + 40.0),
+        Align2::RIGHT_CENTER,
+        duration_text(s.latest_median_duration_seconds),
+        24.0,
+        theme::FG,
+    ));
+    let change = s.duration_change_percent;
+    let color = match change {
+        Some(p) if p >= CHANGE_COLOR => theme::RED,
+        Some(p) if p <= -CHANGE_COLOR => theme::GREEN,
+        _ => theme::MUTE,
+    };
+    let since = s.first_day.get(5..).unwrap_or_default();
+    let change_line = match change {
+        Some(_) => format!("{}（{since} 比）", change_text(change)),
+        None => change_text(None),
+    };
+    texts.push(text(
+        pos2(right, rect.min.y + 66.0),
+        Align2::RIGHT_CENTER,
+        change_line,
+        11.0,
+        color,
+    ));
+    texts.push(text(
+        pos2(right, rect.min.y + 83.0),
+        Align2::RIGHT_CENTER,
+        format!(
+            "待ち 中ほど {}",
+            s.latest_median_wait_seconds
+                .map_or_else(|| "—".to_owned(), duration_text)
+        ),
+        11.0,
+        theme::MUTE,
+    ));
+
+    // ---- 図 ----
+    let chart = Rect::from_min_max(
+        pos2(rect.min.x + PAD, rect.min.y + 100.0),
+        pos2(rect.max.x - PAD - WAIT_LABEL, rect.max.y - 40.0),
+    );
+    if chart.height() < 12.0 || slots.is_empty() {
+        return;
+    }
+    let n = slots.len();
+    let x_of = |slot: usize| {
+        if n > 1 {
+            chart.min.x + chart.width() * slot as f32 / (n - 1) as f32
+        } else {
+            chart.center().x
+        }
+    };
+    // 日の目盛り（下の線の上の小さな刻み）と、初めと終わりの日の字。
+    for slot in 0..n {
+        let x = x_of(slot);
+        scene.instances.push(Instance::segment(
+            pos2(x, chart.max.y + 2.0),
+            pos2(x, chart.max.y + 6.0),
+            1.0,
+            [1.0; 3],
+            0.25,
+            1.0,
+        ));
+    }
+    for (slot, align) in [(0, Align2::LEFT_CENTER), (n - 1, Align2::RIGHT_CENTER)] {
+        let label = slots[slot].get(5..).unwrap_or_default();
+        texts.push(text(
+            pos2(x_of(slot), rect.max.y - 16.0),
+            align,
+            label,
+            10.0,
+            theme::MUTE,
+        ));
+    }
+    // この札の日を、期間の日の並びの番号に。
+    let index: HashMap<&str, usize> = slots
+        .iter()
+        .enumerate()
+        .map(|(k, d)| (d.as_str(), k))
+        .collect();
+    let present: Vec<(usize, &TrendDay, usize)> = mine
+        .iter()
+        .filter_map(|&k| {
+            index
+                .get(days[k].day.as_str())
+                .map(|&slot| (slot, &days[k], k))
+        })
+        .collect();
+    let top = nice_ceiling(
+        present
+            .iter()
+            .map(|(_, d, _)| d.p90_duration_seconds.max(d.median_duration_seconds))
+            .max()
+            .unwrap_or(0),
+    ) as f32;
+    let y_of = |v: i64| chart.max.y - chart.height() * (v as f32 / top).min(1.0);
+    // 遅い 1 割（p90）から中ほどまでの面（点を、上・下・上・下… と並べた三角の帯）。
+    let [r, g, b] = theme::RUN;
+    if present.len() > 1 {
+        scene.areas.push(Area {
+            points: present
+                .iter()
+                .flat_map(|(slot, d, _)| {
+                    let x = x_of(*slot);
+                    [
+                        pos2(x, y_of(d.p90_duration_seconds)),
+                        pos2(x, y_of(d.median_duration_seconds)),
+                    ]
+                })
+                .collect(),
+            color: [r, g, b, 0.16],
+        });
+    }
+    // 待ちの中ほどの点線（縦は、待ちだけの上の端）。
+    let waits: Vec<Pos2> = {
+        let most = nice_ceiling(
+            present
+                .iter()
+                .filter_map(|(_, d, _)| d.median_wait_seconds)
+                .max()
+                .unwrap_or(0),
+        ) as f32;
+        present
+            .iter()
+            .filter_map(|(slot, d, _)| {
+                d.median_wait_seconds.map(|v| {
+                    pos2(
+                        x_of(*slot),
+                        chart.max.y - chart.height() * (v as f32 / most).min(1.0),
+                    )
+                })
+            })
+            .collect()
+    };
+    for pair in waits.windows(2) {
+        dotted(scene, pair[0], pair[1]);
+    }
+    if let Some(&last) = waits.last() {
+        if waits.len() == 1 {
+            scene.instances.push(Instance::shape(
+                Kind::Dot,
+                Rect::from_center_size(last, vec2(3.0, 3.0)),
+                1.5,
+                theme::WAIT,
+                0.9,
+                1.0,
+            ));
+        }
+        texts.push(text(
+            pos2(chart.max.x + 6.0, last.y),
+            Align2::LEFT_CENTER,
+            "待ち",
+            10.0,
+            theme::AMBER,
+        ));
+    }
+    // 中ほどの線と点（試みが 5 つより少ない日は中抜きの点）と、落ちた試みの在る日の「×」。
+    let line: Vec<Pos2> = present
+        .iter()
+        .map(|(slot, d, _)| pos2(x_of(*slot), y_of(d.median_duration_seconds)))
+        .collect();
+    for pair in line.windows(2) {
+        scene.instances.push(Instance::segment(
+            pair[0],
+            pair[1],
+            1.6,
+            theme::RUN,
+            1.0,
+            1.2,
+        ));
+    }
+    for ((slot, d, k), &at) in present.iter().zip(&line) {
+        let (kind, radius) = if d.count < MIN_RUNS_FOR_CHANGE {
+            (Kind::Ring, 3.0)
+        } else {
+            (Kind::Dot, 3.5)
+        };
+        scene.instances.push(Instance::shape(
+            kind,
+            Rect::from_center_size(at, vec2(2.0 * radius, 2.0 * radius)),
+            radius,
+            theme::RUN,
+            1.0,
+            1.4,
+        ));
+        points.push(Point {
+            rect: Rect::from_center_size(at, vec2(16.0, 16.0)),
+            day: *k,
+        });
+        if d.failures > 0 {
+            let mark = if d.failures == 1 {
+                "×".to_owned()
+            } else {
+                format!("×{}", d.failures)
+            };
+            texts.push(text(
+                pos2(x_of(*slot), chart.max.y + 15.0),
+                Align2::CENTER_CENTER,
+                mark,
+                12.0,
+                theme::RED,
+            ));
+        }
+    }
+}
+
+/// `from` から `to` への、細い琥珀色の点線（3 点の線を、6 点ごとに）。
+fn dotted(scene: &mut Scene, from: Pos2, to: Pos2) {
+    let length = from.distance(to);
+    let steps = (length / 6.0).floor() as usize;
+    let dir = if length > 0.0 {
+        (to - from) / length
+    } else {
+        vec2(0.0, 0.0)
+    };
+    for k in 0..steps.max(1) {
+        let a = from + dir * (6.0 * k as f32);
+        let b = from + dir * (6.0 * k as f32 + 3.0).min(length);
+        scene
+            .instances
+            .push(Instance::segment(a, b, 1.2, theme::WAIT, 0.8, 1.0));
+    }
+}

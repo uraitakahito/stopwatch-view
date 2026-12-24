@@ -2,9 +2,12 @@
 //! （[`Text`]）と、当たりの四角（[`Hit`]）を作る純な関数（[`layout`]）。egui の `Context` を使わないので、native の試験が
 //! そのまま呼べる。決まりの数（段・目盛り・待ちの札・窓の数）は芯（[`stopwatch_view_core::timeline`]）に在る。
 //!
-//! - 上の段: 名・見方の札（帯／移り。移りは次の版まで押せない）・期間の字・絞りの札（今は飾り）。
+//! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（帯／移り。押して替える）・期間の字・絞りの札（repo の札は、
+//!   絞った repo と「すべて」（押すと外す）を出す。ほかは今は飾り）。
 //! - 4 つの数の板: 窓の run の数・待ちの遅い 1 割（p90）・いちばん長い待ち（と、長い待ちの本数。押すと順に窓を寄せる）・落ちた数。
 //! - 帯の板: repo ごとに 1 行。左に名と本数、右に段を重ねた帯。上と下に時刻の字、板の上・帯の下に時の線。
+//!   移りの答え（[`Input::lines`]）が在れば、行の右の端に、その repo の日ごとの run の秒の中ほどの小さな線と「→」（押すと、
+//!   その repo に絞った移りの画面へ）。
 //! - 下の 8 日の帯: 1 時間ごとの run の数と、今の窓の囲み（掴んで窓を動かす）。
 //! - 幅が [`LAPTOP`] 点以下なら、数の板を低くし、名の列を狭める。
 //! - run の板を横に置く時は、数の板・帯の板・8 日の帯を、右に空ける幅（[`Input::reserve`]）だけ狭める。
@@ -18,6 +21,7 @@ use stopwatch_view_core::timeline::{
 };
 use stopwatch_view_core::trends::failed;
 
+use crate::View;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
 
@@ -38,6 +42,11 @@ const LANE_FILL: f32 = 0.6;
 
 /// 段の間の上限（点。段の少ない行で、帯が離れすぎない）。
 const MAX_PITCH: f32 = 24.0;
+
+/// repo の行の右の端の線の列の幅・線の幅・線の高さの上限（点）。
+const LINE_COLUMN: f32 = 150.0;
+const LINE_WIDTH: f32 = 96.0;
+const LINE_HEIGHT: f32 = 22.0;
 
 /// 新しい run の、出てくる間の濃さ（0.4 秒を 4 つに分ける）と、輪の濃さ。
 const FADE: [f32; 4] = [0.0, 0.35, 0.75, 1.0];
@@ -90,6 +99,10 @@ pub struct Input<'a> {
     pub stale_since: Option<i64>,
     /// 右に空ける幅（点。run の板を横に置く時）。上の段は空けない。
     pub reserve: f32,
+    /// 絞った repo（上の段の札に出す）。
+    pub repo: Option<&'a str>,
+    /// repo ごとの、日（期間の日の順）の run の秒の中ほど（その日に試みが無ければ無い）。空なら、行の右の端の線を描かない。
+    pub lines: &'a HashMap<String, Vec<Option<i64>>>,
 }
 
 /// 置いた結果。
@@ -106,9 +119,12 @@ pub struct Layout {
     /// 8 日の帯の、数を描く所（x が時刻に当たる）と、その期間。
     pub overview: Rect,
     pub overview_window: Option<Window>,
-    /// 長い待ちの数の板（押すと、順に窓を寄せる）と、移りの札（次の版まで押せない）。
+    /// 長い待ちの数の板（押すと、順に窓を寄せる）。
     pub long_card: Rect,
-    pub next_tab: Rect,
+    /// 上の段の押す所。
+    pub bar: Bar,
+    /// repo の行の右の端の線と「→」（押すと、その repo に絞った移りの画面へ）。
+    pub lines: Vec<(Rect, String)>,
     pub summary: Summary,
     /// 帯の板に描いた run の数（段の上限で描かなかった物を除く）。
     pub drawn: usize,
@@ -127,7 +143,8 @@ impl Default for Layout {
             overview: Rect::NOTHING,
             overview_window: None,
             long_card: Rect::NOTHING,
-            next_tab: Rect::NOTHING,
+            bar: Bar::default(),
+            lines: Vec::new(),
             summary: Summary::default(),
             drawn: 0,
             probe: None,
@@ -150,6 +167,123 @@ impl Layout {
         let at = ((x - self.lanes.min.x) / self.lanes.width().max(1.0)) as f64;
         window.from + (window.seconds() as f64 * at).round() as i64
     }
+}
+
+/// 上の段の押す所。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    /// 見方の札（帯・移り）。
+    pub tabs: [Rect; 2],
+    /// repo の札（repo を絞っている時だけ。押すと外す）。
+    pub all: Option<Rect>,
+}
+
+impl Default for Bar {
+    fn default() -> Self {
+        Self {
+            tabs: [Rect::NOTHING; 2],
+            all: None,
+        }
+    }
+}
+
+/// 上の段: 名・見方の札（`view` の札に下線）・期間の字（`period`）・絞りの札（右から、結果・workflow・repo）。
+/// repo の札は、`repo` を絞っていれば、その名と「すべて」（押すと外す）を出す。
+pub(crate) fn top_bar(
+    scene: &mut Scene,
+    texts: &mut Vec<Text>,
+    screen: Rect,
+    view: View,
+    period: String,
+    repo: Option<&str>,
+) -> Bar {
+    let o = screen.min;
+    let at = |x: f32, y: f32| pos2(o.x + x, o.y + y);
+    let mut bar = Bar::default();
+    texts.push(text(
+        at(28.0, 35.0),
+        Align2::LEFT_CENTER,
+        stopwatch_view_core::NAME,
+        20.0,
+        theme::FG,
+    ));
+    for (k, (label, tab)) in [("帯", View::Timeline), ("移り", View::Trends)]
+        .into_iter()
+        .enumerate()
+    {
+        let rect = Rect::from_min_size(at(230.0 + 86.0 * k as f32, 18.0), vec2(80.0, 34.0));
+        scene.panels.push(Panel { rect, round: 17.0 });
+        let on = tab == view;
+        if on {
+            let line = Rect::from_min_size(rect.min + vec2(16.0, 30.0), vec2(48.0, 2.5));
+            scene
+                .instances
+                .push(Instance::shape(Kind::Bar, line, 1.2, theme::RUN, 1.0, 1.6));
+        }
+        bar.tabs[k] = rect;
+        let color = if on { theme::FG } else { theme::MUTE };
+        texts.push(text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            14.0,
+            color,
+        ));
+    }
+    texts.push(text(
+        at(420.0, 35.0),
+        Align2::LEFT_CENTER,
+        period,
+        13.0,
+        theme::MUTE,
+    ));
+    let repo_chip = repo.map_or_else(
+        || "repo: すべて".to_owned(),
+        |r| format!("repo: {}", r.rsplit('/').next().unwrap_or(r)),
+    );
+    let mut cx = screen.width() - 28.0;
+    for (k, chip) in [
+        "結果: すべて".to_owned(),
+        "workflow: すべて".to_owned(),
+        repo_chip,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let filtered = k == 2 && repo.is_some();
+        let label_w = chip.chars().count() as f32 * 13.0;
+        let cw = label_w + 28.0 + if filtered { 56.0 } else { 0.0 };
+        cx -= cw;
+        let rect = Rect::from_min_size(at(cx, 20.0), vec2(cw - 8.0, 30.0));
+        scene.panels.push(Panel { rect, round: 15.0 });
+        if filtered {
+            texts.push(text(
+                pos2(rect.min.x + 14.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                chip,
+                12.0,
+                theme::FG,
+            ));
+            texts.push(text(
+                pos2(rect.max.x - 14.0, rect.center().y),
+                Align2::RIGHT_CENTER,
+                "すべて",
+                12.0,
+                theme::ACCENT,
+            ));
+            bar.all = Some(rect);
+        } else {
+            texts.push(text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                chip,
+                12.0,
+                theme::MUTE,
+            ));
+        }
+        cx -= 4.0;
+    }
+    bar
 }
 
 /// 色（gamma の値）の、取り消しの灰色。
@@ -261,34 +395,6 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     out.summary = summarize(input.rows, window, input.now);
 
     // ---- 上の段 ----
-    out.texts.push(text(
-        at(28.0, 35.0),
-        Align2::LEFT_CENTER,
-        stopwatch_view_core::NAME,
-        20.0,
-        theme::FG,
-    ));
-    for (k, label) in ["帯", "移り"].into_iter().enumerate() {
-        let rect = Rect::from_min_size(at(230.0 + 86.0 * k as f32, 18.0), vec2(80.0, 34.0));
-        out.scene.panels.push(Panel { rect, round: 17.0 });
-        let on = k == 0;
-        if on {
-            let line = Rect::from_min_size(rect.min + vec2(16.0, 30.0), vec2(48.0, 2.5));
-            out.scene
-                .instances
-                .push(Instance::shape(Kind::Bar, line, 1.2, theme::RUN, 1.0, 1.6));
-        } else {
-            out.next_tab = rect;
-        }
-        let color = if on { theme::FG } else { theme::MUTE };
-        out.texts.push(text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            14.0,
-            color,
-        ));
-    }
     let local_from = stamp(window.from, input.offset);
     let local_to = stamp(window.to, input.offset);
     // 同じ日なら、終わりは時刻だけ。
@@ -305,13 +411,14 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     if input.truncated {
         period.push_str(" ・ 行の上限で切った（終わりの側が欠けている）");
     }
-    out.texts.push(text(
-        at(420.0, 35.0),
-        Align2::LEFT_CENTER,
+    out.bar = top_bar(
+        &mut out.scene,
+        &mut out.texts,
+        screen,
+        View::Timeline,
         period,
-        13.0,
-        theme::MUTE,
-    ));
+        input.repo,
+    );
     if let Some(at_seconds) = input.stale_since {
         out.texts.push(text(
             at(420.0, 58.0),
@@ -320,21 +427,6 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
             11.0,
             theme::AMBER,
         ));
-    }
-    let mut cx = w - 28.0;
-    for chip in ["結果: すべて", "workflow: すべて", "repo: すべて"] {
-        let cw = chip.chars().count() as f32 * 13.0 + 28.0;
-        cx -= cw;
-        let rect = Rect::from_min_size(at(cx, 20.0), vec2(cw - 8.0, 30.0));
-        out.scene.panels.push(Panel { rect, round: 15.0 });
-        out.texts.push(text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            chip,
-            12.0,
-            theme::MUTE,
-        ));
-        cx -= 4.0;
     }
 
     // ---- 4 つの数の板 ----
@@ -416,7 +508,12 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     });
     let name_col = if laptop { 120.0 } else { 150.0 };
     let lx = panel.min.x + name_col;
-    let lw = (panel.width() - name_col - 24.0).max(10.0);
+    let line_column = if input.lines.is_empty() {
+        0.0
+    } else {
+        LINE_COLUMN
+    };
+    let lw = (panel.width() - name_col - 24.0 - line_column).max(10.0);
     let top = panel.min.y + 40.0;
     let avail = panel.height() - 64.0;
     out.lanes = Rect::from_min_size(pos2(lx, top), vec2(lw, avail));
@@ -538,6 +635,25 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
             10.0,
             theme::MUTE,
         ));
+
+        if let Some(values) = input.lines.get(repo) {
+            let rect = Rect::from_min_size(
+                pos2(
+                    panel.max.x - LINE_COLUMN + 12.0,
+                    ry + (lh - LINE_HEIGHT.min(lh - 8.0).max(6.0)) / 2.0,
+                ),
+                vec2(LINE_WIDTH, LINE_HEIGHT.min(lh - 8.0).max(6.0)),
+            );
+            line(&mut out.scene, rect, values);
+            let arrow = pos2(rect.max.x + 14.0, ry + lh / 2.0);
+            out.texts
+                .push(text(arrow, Align2::LEFT_CENTER, "→", 13.0, theme::ACCENT));
+            let hit = Rect::from_min_max(
+                pos2(rect.min.x - 4.0, ry + 2.0),
+                pos2(panel.max.x - 8.0, ry + lh - 2.0),
+            );
+            out.lines.push((hit, repo.clone()));
+        }
 
         let mut badges: Vec<(f32, i64)> = Vec::new();
         let mut badge_y: Vec<f32> = Vec::new();
@@ -808,6 +924,45 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         ));
     }
     out
+}
+
+/// repo の行の右の端の小さな線: 日の順の値（無い日は飛ばして、前後の在る日を結ぶ）を、`rect` の高さに、その repo の
+/// いちばん大きい値を上の端にして描く。値が 1 つだけなら点。終わりの値に点。
+fn line(scene: &mut Scene, rect: Rect, values: &[Option<i64>]) {
+    let n = values.len();
+    let most = values.iter().flatten().copied().max().unwrap_or(0).max(1) as f32;
+    let points: Vec<Pos2> = values
+        .iter()
+        .enumerate()
+        .filter_map(|(k, v)| {
+            let x = if n > 1 {
+                rect.min.x + rect.width() * k as f32 / (n - 1) as f32
+            } else {
+                rect.center().x
+            };
+            v.map(|v| pos2(x, rect.max.y - rect.height() * v as f32 / most))
+        })
+        .collect();
+    for pair in points.windows(2) {
+        scene.instances.push(Instance::segment(
+            pair[0],
+            pair[1],
+            1.4,
+            theme::RUN,
+            0.9,
+            1.0,
+        ));
+    }
+    if let Some(&last) = points.last() {
+        scene.instances.push(Instance::shape(
+            Kind::Dot,
+            Rect::from_center_size(last, vec2(4.0, 4.0)),
+            2.0,
+            theme::RUN,
+            1.0,
+            1.4,
+        ));
+    }
 }
 
 /// 行の地に、淡い琥珀色を敷く（面。形より下に描く）。
