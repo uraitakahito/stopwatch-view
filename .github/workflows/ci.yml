@@ -63,6 +63,8 @@ jobs:
       - run: cargo clippy --locked --target wasm32-unknown-unknown -p stopwatch-view-app -- -D warnings
       # 画面（wasm）は build せず、代わりの物を埋め込んだ server で流す（build した画面では、job web が流す）。
       - run: cargo test --locked
+      # 定義から作った呼ぶ側の crate の、定義の例から作った試験（protocol の試験）。既定の命令（default-members）の外なので、名指して流す。
+      - run: cargo test --locked -p actions_stopwatch_client
       # repo の字に、1 台の環境やある人の手元を指す言い方と、コンピューターを指す「機械」と、ほかの道具の名が無いか。
       - run: ci/check-wording.sh
       # 見張りが、そういう字を本当に当てるか（悪い例で、当たった file と行と NG の行が出る所まで見る）。
@@ -71,6 +73,42 @@ jobs:
       - run: ci/test-docs-only.sh
       # image の取りのやり直し（ci/pull-image.sh）の試験。偽の docker で、途中で落ちる・止まる・在らない、を見る。
       - run: ci/test-pull-image.sh
+  model:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # 生成した code の字の並びを、rust-toolchain.toml の版の rustfmt で整える。
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      # 定義の写し（model/actions-stopwatch/）が、actions-stopwatch の tag（ci/upstream.env）の物と同じか。
+      # tag の file の並びを GitHub の API で読むので、token をこの段にだけ渡す（認証の無い問いは、runner の IP ごとに数えられる）。
+      - run: ci/check-model-copy.sh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      # cache の key の頭に Smithy の版を入れる（下の restore-keys で、同じ版の cache だけを戻すため）。
+      - name: Smithy の版を読む
+        id: smithy
+        run: |
+          version=$(sed -n 's/^SMITHY_VERSION=//p' ci/gen.sh)
+          [[ "$version" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::ci/gen.sh の SMITHY_VERSION= の行を読めない（${version}）"; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # Smithy の CLI の zip・生成器とその依存の jar・公開から 2 日たったと見た印を置き、毎回は取りに行かない
+      # （runner は IP を分け合うので、混むと 429 で断られる）。戻した物も、ci/gen.sh が毎回 digest と sha1 を見る。
+      # 開いた CLI は置かない（digest を見ないまま走らせることになるため）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/stopwatch-view-smithy
+            !~/.cache/stopwatch-view-smithy/*/smithy-cli-*
+          key: smithy-${{ runner.os }}-${{ runner.arch }}-${{ steps.smithy.outputs.version }}-${{ hashFiles('ci/gen.sh', 'model/smithy-build.json', 'model/smithy-lock.json') }}
+          restore-keys: |
+            smithy-${{ runner.os }}-${{ runner.arch }}-${{ steps.smithy.outputs.version }}-
+      # 定義（model/）から作った crate（crates/actions-stopwatch-client/）が、入れてある物と同じか。
+      # token は Smithy の CLI の zip を取るため（認証の無い取りは、混むと断られる）。この段にだけ渡す。
+      - run: ci/gen.sh --check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
   web:
     needs: changes
     # 文書だけの PR では飛ばす（job changes）。job changes が落ちた時は、飛ばさない。

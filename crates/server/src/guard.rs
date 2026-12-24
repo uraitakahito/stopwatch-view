@@ -2,13 +2,14 @@
 //!
 //! 1. [`stamp`]: どの答えにも型の推し量りを止める header などを付ける（断った答えにも付く）。
 //! 2. [`guard`]: `Host`・`Origin`・method で断る。`HEAD` は `GET` と同じに答え、本文を捨てる。
-//! 3. [`timeout`]: 答えの頭までに時間がかかりすぎれば 503。
+//! 3. [`timeout`]: 答えの頭までに時間がかかりすぎれば 503（長さはパスごと。[`Timeouts`]）。
 //! 4. [`limit`]: 本文を上限まで読む。超えれば 413。
 //!
 //! browser に画面を出す所なので、アクセス制御を自分の入口に持つ。
 //! stopwatch-view は書くパスを持たないので、`GET`・`HEAD` のほかの method は、パスに届く前に断る。
 //! 断る答えは [`reply`] の形。[`guard`] が断った要求は、記録に 1 行残す（問い合わせごとの行は出さない。
 //! stopwatch-view は volume を持たず、記録は stdout だけなので）。
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
@@ -125,8 +126,44 @@ fn refused(reason: &str, request: &Request) {
     );
 }
 
-/// 決めた長さ（[`crate::Config::timeout`]）の内に答えの頭を返せなければ、503 で返す（待っている物は捨てる）。
-pub async fn timeout(State(limit): State<Duration>, request: Request, next: Next) -> Response {
+/// パスごとの時間切れ。名指したパスの頭（`/api/` など。先に足した物から見る）に当たらないパスは、既定の長さ（無いパスも）。
+#[derive(Clone, Debug)]
+pub struct Timeouts {
+    default: Duration,
+    prefixes: Arc<[(&'static str, Duration)]>,
+}
+
+impl Timeouts {
+    /// どのパスも `default`。
+    pub fn new(default: Duration) -> Self {
+        Self {
+            default,
+            prefixes: Arc::from([]),
+        }
+    }
+
+    /// 頭が `prefix` のパスを、`limit` にする。
+    pub fn prefix(mut self, prefix: &'static str, limit: Duration) -> Self {
+        self.prefixes = self
+            .prefixes
+            .iter()
+            .copied()
+            .chain([(prefix, limit)])
+            .collect();
+        self
+    }
+
+    fn of(&self, path: &str) -> Duration {
+        self.prefixes
+            .iter()
+            .find(|(prefix, _)| path.starts_with(prefix))
+            .map_or(self.default, |(_, limit)| *limit)
+    }
+}
+
+/// そのパスの長さ（[`Timeouts`]）の内に答えの頭を返せなければ、503 で返す（待っている物は捨てる）。
+pub async fn timeout(State(limits): State<Timeouts>, request: Request, next: Next) -> Response {
+    let limit = limits.of(request.uri().path());
     match tokio::time::timeout(limit, next.run(request)).await {
         Ok(response) => response,
         Err(_) => reply(

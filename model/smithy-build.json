@@ -1,0 +1,27 @@
+{
+  "version": "1.0",
+  "sources": ["actions-stopwatch"],
+  "maven": {
+    "repositories": [
+      { "id": "google-mirror", "url": "https://maven-central.storage-download.googleapis.com/maven2" },
+      { "id": "central", "url": "https://repo.maven.apache.org/maven2" }
+    ],
+    "dependencies": [
+      "software.amazon.smithy:smithy-aws-traits:1.74.1",
+      "software.amazon.smithy:smithy-protocol-test-traits:1.74.1",
+      "software.amazon.smithy:smithy-validation-model:1.74.1",
+      "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.1.0",
+      "software.amazon.smithy.rust:codegen-client:0.1.40"
+    ]
+  },
+  "plugins": {
+    "rust-client-codegen": {
+      "service": "dev.actionsstopwatch#ActionsStopwatch",
+      "module": "actions_stopwatch_client",
+      "moduleVersion": "0.0.0",
+      "moduleDescription": "actions-stopwatch の定義（model/actions-stopwatch/。actions-stopwatch の release の tag から写した物）から smithy-rs が作った呼ぶ側の crate。ci/gen.sh で作り直す。手で直さない。",
+      "moduleAuthors": ["stopwatch-view"],
+      "license": "MIT"
+    }
+  }
+}

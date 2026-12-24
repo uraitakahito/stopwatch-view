@@ -4,6 +4,9 @@
   // CI（ci.yml の test と docs.yml）の中で手元で速く流せる物。試験と、依存の弱点・license の検査は CI に任せる。
   // clippy-wasm は、wasm の時だけ build する code（ブラウザの入口）を見る（target が空の時は 1 分ほど、2 回目からは数秒）。
   // 画面の build（ci/build-web.sh。30 秒ほど）と試験は、CI に任せる。
+  // gen-check は、定義（model/）から作り直した crate が入れてある物と同じか（ci/gen.sh --check）。Smithy の CLI と jar が cache
+  // （~/.cache/stopwatch-view-smithy）に揃った後は 3 秒ほど（初めの 1 回だけ、取りに行って 15 秒ほど）。
+  // 定義の写しが actions-stopwatch の tag の物と同じか（ci/check-model-copy.sh）は、毎回 GitHub に聞くので、CI（job model）に任せる。
   "push": {
     "checks": [
       {
@@ -29,6 +32,10 @@
       {
         "name": "test-pull-image",
         "run": ["ci/test-pull-image.sh"],
+      },
+      {
+        "name": "gen-check",
+        "run": ["ci/gen.sh", "--check"],
       },
       {
         "name": "docs-build",

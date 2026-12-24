@@ -1,5 +1,6 @@
-# stopwatch-view の server。画面を配る所（アクセス制御・/healthz・画面の file・許しの文の /licenses/）。
-# data は持たない。鍵も token も持たない。actions-stopwatch の API を読む所は、後で足す。
+# stopwatch-view の server。画面を配る所（アクセス制御・/healthz・画面の file・許しの文の /licenses/）と、
+# actions-stopwatch の API を読んで画面の形にして返す所（/api/…）。
+# data は持たない（読んだ答えを memory に短い間だけ控える）。鍵も token も持たない。
 # binary は stopwatch-view-server（src/main.rs）。
 [package]
 name = "stopwatch-view"
@@ -15,19 +16,29 @@ name = "stopwatch-view-server"
 path = "src/main.rs"
 
 [dependencies]
-# 起きた時の記録の行に出す名。
+# actions-stopwatch を呼ぶ client（actions-stopwatch の定義から作った物）と、それに渡す HTTP の client。
+# TLS の無い HTTP/1.1（hyper の作りの build_http）だけを使うので、features は default-client だけ（rustls・s2n は入れない）。
+actions_stopwatch_client = { path = "../actions-stopwatch-client" }
+aws-smithy-http-client = { version = "1.5.3", default-features = false, features = ["default-client"] }
+# actions-stopwatch に渡す・返す時刻の型。
+aws-smithy-types = "1.9.4"
+# 画面に返す答えの形と、速さの移りの計算。起きた時の記録の行に出す名。
 stopwatch-view-core = { path = "../core" }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# query は、/api/timelines・/api/trends の引数（from・to・repo・offset）を読むため。
+axum = { version = "0.8.9", default-features = false, features = ["http1", "query", "tokio"] }
 # アクセス制御の層が、本文を上限まで読む・HEAD の答えの本文の大きさを見る。
 http-body = "1"
 http-body-util = "0.1"
 # 配る file の ETag（中身の SHA-256 の頭）。
 sha2 = "0.11"
-# /healthz と、アクセス制御の層が断る答えの JSON。
+# /api/… の答えを JSON にする。
+serde = "1"
+# /healthz と、アクセス制御の層が断る答えと、/api/… の答えの JSON。
 serde_json = "1"
-# /healthz の今の時刻（RFC 3339）。
-time = { version = "0.3", features = ["formatting"] }
-tokio = { version = "1.54", features = ["fs", "rt-multi-thread", "macros", "net", "signal", "time"] }
+# /healthz の今の時刻と、/api/… の引数の時刻（RFC 3339）。
+time = { version = "0.3", features = ["formatting", "parsing"] }
+# sync は、控え（cache.rs）の鍵ごとの Mutex。
+tokio = { version = "1.54", features = ["fs", "rt-multi-thread", "macros", "net", "signal", "sync", "time"] }
 # `Accept-Encoding: gzip` の問いに、画面の file などの答えを gzip で返す層。縮め方は gzip だけ。
 tower-http = { version = "0.7", default-features = false, features = ["compression-gzip"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
@@ -37,8 +48,8 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["s
 [dev-dependencies]
 # gzip で返った答えを、試験が開いて中身を比べる（tests/web.rs）。
 flate2 = "1"
-# /healthz の now が RFC 3339 の時刻かを、試験が読む。
-time = { version = "0.3", features = ["parsing"] }
+# /healthz の now が RFC 3339 の時刻かを、試験が読む。偽の actions-stopwatch の行の時刻を組む。
+time = { version = "0.3", features = ["formatting", "macros", "parsing"] }
 tower = { version = "0.5", features = ["util"] }
 
 [lints.clippy]

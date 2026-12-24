@@ -47,14 +47,18 @@ async fn serve() -> Result<(), Box<dyn std::error::Error>> {
             )
         })?;
     // 待ち受けた所を出す（port を 0 にして空いた port を取らせた時も、取れた port が読める）。
-    // 聞く先（actions-stopwatch）は、まだ読まないが、設定の確かめに出す。
+    // 聞く先（actions-stopwatch）は、画面が読むパス（/api/…）が問われた時に聞く（起きる時には聞かない）。
     tracing::info!(
         "{NAME} {} listen={} upstream={}",
         env!("CARGO_PKG_VERSION"),
         listener.local_addr()?,
         settings.upstream.url(),
     );
-    axum::serve(listener, stopwatch_view::app())
+    let config = stopwatch_view::Config {
+        upstream: settings.upstream.url(),
+        ..stopwatch_view::Config::default()
+    };
+    axum::serve(listener, stopwatch_view::app_with(config))
         .with_graceful_shutdown(async move {
             let name = tokio::select! {
                 _ = term.recv() => "SIGTERM",

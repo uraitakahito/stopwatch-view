@@ -2,3 +2,5 @@
 /docs/book
 # build した画面（wasm と、それを読む JavaScript。ci/build-web.sh が置く）。
 /crates/server/web/
+# 定義から作る時の作業の folder（ci/gen.sh）。
+/model/build
