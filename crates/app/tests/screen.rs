@@ -13,13 +13,16 @@ use stopwatch_view_app::filter::Chip;
 use stopwatch_view_app::i18n::Lang;
 use stopwatch_view_app::run::Target;
 use stopwatch_view_app::scene::Kind;
-use stopwatch_view_app::timeline::{Chips, Input, badge_width, layout};
+use stopwatch_view_app::theme;
+use stopwatch_view_app::timeline::{
+    BADGE_SIZE, Chips, Input, Layout, Measure, badge_width, layout,
+};
 use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS};
 use stopwatch_view_app::{App, Request, View};
 use stopwatch_view_core::api::{
     AttemptDetail, JobRow, RunAnswer, RunRow, Span, StepRow, TimelinesAnswer, TrendsAnswer,
 };
-use stopwatch_view_core::timeline::Window;
+use stopwatch_view_core::timeline::{Window, estimate_width};
 use time::OffsetDateTime;
 
 /// 今（2026-12-17T07:00:00Z。日本の時刻で 16:00）。
@@ -326,6 +329,7 @@ fn 帯の形の決まり() {
         chips: Chips::default(),
         lang: Lang::Ja,
         lines: &lines,
+        measure: None,
     };
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let placed = layout(&input, screen);
@@ -349,8 +353,9 @@ fn 帯の形の決まり() {
     // （幅 3 点。75・158・90・61・30・10 秒の 6 つ）。4 秒の待ちと、job を聞いていない run（200 秒）には付けない。
     assert_eq!(of(Kind::Wait).count(), 0);
     assert_eq!(of(Kind::Bar).filter(|i| i.rect[2] == 3.0).count(), 6);
-    // 30 秒以上の待ちは、行の地に淡い色（5 つ）。
-    assert_eq!(placed.scene.areas.len(), 5);
+    // 30 秒以上の待ちは、行の地に琥珀色（5 つ。2 時間前の重なる 3 つは 1 つにまとめるので、面は 3 つ）。
+    assert_eq!(placed.scene.areas.len(), 3);
+    assert!(placed.scene.areas.iter().all(|a| a.color == theme::WASH));
     // 時の線は、帯より先（下）に描く。
     let first_tube = placed
         .scene
@@ -365,9 +370,10 @@ fn 帯の形の決まり() {
         .rposition(|i| i.kind == Kind::Line as u8 as f32 && (i.alpha - 0.16).abs() < 1e-6)
         .unwrap();
     assert!(last_line < first_tube);
-    // 札の幅は、字の幅の見積もり（11 点。日本語の字は 1 字 11 点）と余白: まとめた札は、1 つの札より広い。
-    assert_eq!(badge_width(1, 158, Lang::Ja), 61.0);
-    assert!(badge_width(3, 158, Lang::Ja) > 150.0);
+    // 札の幅は、字の幅の見積もり（13 点。日本語の字は 1 字 13 点、ASCII の字は 7.8 点）と余白 10 点: まとめた札は、
+    // 1 つの札より広い。
+    assert_eq!(badge_width(1, 158, Lang::Ja, None), 75.0);
+    assert!(badge_width(3, 158, Lang::Ja, None) > 150.0);
 
     // 1 時間の窓では、太さは 29 秒ほど: 75・158・90 秒の待ちは縞（帯の前）。
     input.window = Window {
@@ -390,6 +396,260 @@ fn 帯の形の決まり() {
             zoomed.scene.instances[k - 1].rect[1],
             zoomed.scene.instances[k].rect[1]
         );
+    }
+}
+
+/// 帯の画面の置き方の入力（6 時間の窓、絞り・板・線は無し）。
+fn timeline_input<'a>(
+    rows: &'a [RunRow],
+    repos: &'a [String],
+    window: Window,
+    appearing: &'a HashMap<(i64, u32), f32>,
+    lines: &'a HashMap<String, Vec<Option<i64>>>,
+) -> Input<'a> {
+    Input {
+        rows,
+        repos,
+        window,
+        now: NOW,
+        offset: 9 * 3600,
+        selected: None,
+        appearing,
+        overview: None,
+        truncated: false,
+        loading: false,
+        failure: None,
+        stale_since: None,
+        reserve: 0.0,
+        chips: Chips::default(),
+        lang: Lang::Ja,
+        lines,
+        measure: None,
+    }
+}
+
+/// 長い待ちの札が、どの帯（管・待ちの縞・小さな印・点）にも重ならず、帯の所の左右に収まり、13 点の字で、琥珀色の 1 点の
+/// 縁の板を持つ。札の数を返す。
+fn assert_badges_clear(placed: &Layout) -> usize {
+    let bars: Vec<Rect> = placed
+        .scene
+        .instances
+        .iter()
+        .filter(|i| {
+            [Kind::Bar, Kind::Wait, Kind::Fail, Kind::Dot]
+                .iter()
+                .any(|&k| i.kind == k as u8 as f32)
+        })
+        .map(|i| Rect::from_min_size(pos2(i.rect[0], i.rect[1]), vec2(i.rect[2], i.rect[3])))
+        .filter(|r| placed.lanes.expand(8.0).contains(r.center()))
+        .chain(placed.hits.iter().map(|h| h.rect))
+        .collect();
+    assert!(!bars.is_empty());
+    let plates: Vec<Rect> = placed
+        .texts
+        .iter()
+        .filter_map(|t| t.plate)
+        .map(|p| p.rect)
+        .collect();
+    for (k, a) in plates.iter().enumerate() {
+        for b in &plates[k + 1..] {
+            assert!(!a.intersects(*b), "{a:?} {b:?}");
+        }
+    }
+    let mut n = 0;
+    for t in &placed.texts {
+        let Some(plate) = t.plate else { continue };
+        n += 1;
+        assert_eq!(t.size, BADGE_SIZE);
+        assert_eq!(BADGE_SIZE, 13.0);
+        assert_eq!(plate.stroke.width, 1.0);
+        assert_eq!(plate.stroke.color, theme::AMBER);
+        assert!(plate.rect.min.x >= placed.lanes.min.x && plate.rect.max.x <= placed.lanes.max.x);
+        assert!(plate.rect.contains(t.pos), "{}", t.text);
+        for bar in &bars {
+            assert!(
+                !plate.rect.intersects(*bar),
+                "{} {:?} {:?}",
+                t.text,
+                plate.rect,
+                bar
+            );
+        }
+    }
+    n
+}
+
+/// 込んだ作り物の答え: 6 つの repo に、それぞれ 60 本（段の上限を越えて重なり、1〜15 分の長い待ちが多い）。
+fn dense_rows() -> (Vec<RunRow>, Vec<String>) {
+    let repos: Vec<String> = (0..6).map(|k| format!("example/r{k}")).collect();
+    let mut rows = Vec::new();
+    let mut seed: i64 = 7;
+    let mut next = |m: i64| {
+        seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+        (seed >> 8) % m
+    };
+    for (r, repo) in repos.iter().enumerate() {
+        for k in 0..60 {
+            let queued = -6 * 3600 + next(6 * 3600);
+            let wait = match next(4) {
+                0 => 60 + next(900),
+                1 => 30 + next(30),
+                _ => next(20),
+            };
+            let run = Some(20 + next(1200));
+            let id = (r * 1000 + k) as i64;
+            let conclusion = if k % 17 == 0 { "failure" } else { "success" };
+            rows.push(row(id, repo, queued, wait, run, Some(conclusion)));
+        }
+    }
+    rows.sort_by_key(|r| r.queued_at);
+    (rows, repos)
+}
+
+#[test]
+fn 長い待ちの札は_帯に重ねず_札の在る行の上の段に置く() {
+    let (dense, repos) = dense_rows();
+    let appearing = HashMap::new();
+    let lines = HashMap::new();
+    let six = Window {
+        from: NOW - 6 * 3600,
+        to: NOW,
+    };
+    let one = Window {
+        from: NOW - 3 * 3600,
+        to: NOW - 2 * 3600,
+    };
+    // 字の幅は、見積もりと、それより 2 割狭く量る作り物の両方で。
+    let narrow = |text: &str, size: f32| estimate_width(text, size) * 0.8;
+    for (window, measure) in [six, one]
+        .into_iter()
+        .flat_map(|w| [(w, None), (w, Some(Measure(&narrow)))])
+    {
+        for (w, h) in [(1600.0, 960.0), (1280.0, 800.0), (1000.0, 640.0)] {
+            let input = Input {
+                measure,
+                ..timeline_input(&dense, &repos, window, &appearing, &lines)
+            };
+            let placed = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(w, h)));
+            assert!(assert_badges_clear(&placed) > 10, "{w}x{h}");
+        }
+    }
+    // 作り物の答え（alpha に札が 2 つ）でも。
+    let small = rows();
+    let repos = vec![ALPHA.to_owned(), BETA.to_owned()];
+    let input = timeline_input(&small, &repos, six, &appearing, &lines);
+    let placed = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 960.0)));
+    assert_eq!(assert_badges_clear(&placed), 2);
+}
+
+#[test]
+fn 右の端で寄せた札も_前の札に重ねない() {
+    // 窓の終わりの近くに、まとまらない 2 つの長い待ち（6 時間の窓の 1600 点では、札 1 つは 1,200 秒ほどの幅）。右の札は
+    // 右の端より出るので左へ送り、前の札も、間を空けて左へ送る。
+    let rows = vec![
+        row(1, ALPHA, -1800, 61, Some(30), Some("success")),
+        row(2, ALPHA, -400, 62, Some(30), Some("success")),
+    ];
+    let repos = vec![ALPHA.to_owned()];
+    let (appearing, lines) = (HashMap::new(), HashMap::new());
+    let window = Window {
+        from: NOW - 6 * 3600,
+        to: NOW,
+    };
+    let input = timeline_input(&rows, &repos, window, &appearing, &lines);
+    let placed = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 960.0)));
+    let plates: Vec<Rect> = placed
+        .texts
+        .iter()
+        .filter_map(|t| t.plate)
+        .map(|p| p.rect)
+        .collect();
+    assert_eq!(plates.len(), 2);
+    assert_eq!(plates[1].max.x, placed.lanes.max.x);
+    assert!(plates[0].max.x + 4.0 <= plates[1].min.x);
+    assert_badges_clear(&placed);
+}
+
+/// ブラウザの試験の見本の行（`e2e/stub-data.json`。時刻は今からの秒）を、答えの行にする。
+fn stub_rows() -> (Vec<RunRow>, Vec<String>) {
+    let data: serde_json::Value =
+        serde_json::from_str(include_str!("../../../e2e/stub-data.json")).unwrap();
+    let repos: Vec<String> = data["repos"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r.as_str().unwrap().to_owned())
+        .collect();
+    let workflows = data["workflows"].as_array().unwrap();
+    let time = |v: &serde_json::Value| v.as_i64().map(|t| at(NOW + t));
+    let spans = |v: &serde_json::Value| -> Vec<Span> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|s| Span {
+                start: time(&s[0]).unwrap(),
+                end: time(&s[1]),
+            })
+            .collect()
+    };
+    let rows = data["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| {
+            let wf = &workflows[r[0].as_u64().unwrap() as usize];
+            let repo = repos[wf[0].as_u64().unwrap() as usize].clone();
+            let (queued, end) = (time(&r[8]).unwrap(), time(&r[11]));
+            let running = spans(&r[10]);
+            RunRow {
+                id: r[1].as_i64().unwrap(),
+                attempt: r[2].as_u64().unwrap() as u32,
+                workflow: wf[1].as_str().unwrap().to_owned(),
+                run_number: r[3].as_i64().unwrap(),
+                title: None,
+                branch: r[4].as_str().map(str::to_owned),
+                event: r[5].as_str().unwrap().to_owned(),
+                status: r[6].as_str().unwrap().to_owned(),
+                conclusion: r[7].as_str().map(str::to_owned),
+                hit_time_limit: false,
+                queued_at: queued,
+                started_at: running.first().map(|s| s.start),
+                finished_at: end,
+                seen_at: end.unwrap_or(at(NOW)),
+                waiting: spans(&r[9]),
+                running,
+                jobs_known: r[12].as_i64() == Some(1),
+                wait_seconds: None,
+                duration_seconds: None,
+                url: String::new(),
+                repo,
+            }
+        })
+        .collect();
+    (rows, repos)
+}
+
+#[test]
+fn ブラウザの試験の見本の行でも_長い待ちの札は帯に重ねない() {
+    let (rows, repos) = stub_rows();
+    let appearing = HashMap::new();
+    let lines = HashMap::new();
+    // 既定の 6 時間の窓（6 つの repo が同じ時に待った山が入る）と、その山の 1 時間。
+    for window in [
+        Window {
+            from: NOW - 6 * 3600,
+            to: NOW,
+        },
+        Window {
+            from: NOW - 3 * 3600 - 1800,
+            to: NOW - 3 * 3600 + 1800,
+        },
+    ] {
+        for (w, h) in [(1600.0, 960.0), (1280.0, 800.0)] {
+            let input = timeline_input(&rows, &repos, window, &appearing, &lines);
+            let placed = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(w, h)));
+            assert!(assert_badges_clear(&placed) >= 6, "{w}x{h}");
+        }
     }
 }
 

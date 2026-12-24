@@ -24,6 +24,9 @@ pub const EDGE: Color32 = Color32::from_rgba_premultiplied(60, 70, 88, 200);
 pub const RUN: [f32; 3] = [0.30, 0.85, 1.0];
 pub const WAIT: [f32; 3] = [1.0, 0.70, 0.28];
 pub const FAIL: [f32; 3] = [1.0, 0.33, 0.42];
+/// 30 秒以上の待ちの、行の地の色（gamma の値）と濃さ。紺の地に混ぜても茶や灰に寄らないよう、待ちの色より青を抜いて濃くする
+/// （帯は光るので、上で読める）。
+pub const WASH: [f32; 4] = [1.0, 0.62, 0.05, 0.58];
 
 /// 見た目を決める（起こす時に 1 度）。
 pub fn apply(ctx: &egui::Context) {

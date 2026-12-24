@@ -14,11 +14,11 @@
 //! - run の板を横に置く時は、数の板・帯の板・8 日の帯を、右に空ける幅（[`Input::reserve`]）だけ狭める。
 use std::collections::HashMap;
 
-use egui::{Align2, Color32, Pos2, Rect, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Stroke, pos2, vec2};
 use stopwatch_view_core::api::RunRow;
 use stopwatch_view_core::timeline::{
     BADGE_SECONDS, CAP_SECONDS, MAX_LANES, Summary, Times, WASH_SECONDS, Window, clusters,
-    estimate_width, lanes, local, marks, merge_badges, summarize, ticks, times,
+    estimate_width, fit_badges, lanes, local, marks, merge_badges, summarize, ticks, times,
 };
 use stopwatch_view_core::trends::failed;
 
@@ -31,10 +31,14 @@ use crate::theme;
 /// この幅（点）以下は、狭い画面の置き方。
 pub const LAPTOP: f32 = 1300.0;
 
-/// 長い待ちの札の字の大きさ（点）。札の幅は、この大きさで字の幅を見積もり、前後の余白を足した物
-/// （[`badge_width`]。まとめた札の右の端より左に始まる札は、まとめる）。
-const BADGE_SIZE: f32 = 11.0;
-const BADGE_PAD: f32 = 6.0;
+/// 長い待ちの札の字の大きさ（点）。札の幅は、この大きさの字の幅（[`Input::measure`]）に、前後の余白を足した物
+/// （[`badge_width`]。まとめた札の右の端より左に始まる札は、まとめる）。札と札の間は [`BADGE_GAP`] 以上空ける。
+pub const BADGE_SIZE: f32 = 13.0;
+const BADGE_PAD: f32 = 10.0;
+/// 札の板の高さと、札を置く段（札の在る行だけ、帯の段の塊のすぐ上に空ける）の高さ（点）。札は帯に重ねない。
+const BADGE_HEIGHT: f32 = 18.0;
+const BADGE_STRIP: f32 = 22.0;
+const BADGE_GAP: f32 = 4.0;
 
 /// 太い時の線の間の、いちばん狭い幅（点）。
 const TICK_GAP: f32 = 120.0;
@@ -64,8 +68,17 @@ pub struct Text {
     pub text: String,
     pub size: f32,
     pub color: Color32,
-    /// 字の後ろの色（長い待ちの札。帯の上でも読めるように）。
-    pub back: Option<Color32>,
+    /// 字の後ろの板（長い待ちの札）。
+    pub plate: Option<Plate>,
+}
+
+/// 字の後ろの板: 暗い地に、細い縁。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Plate {
+    /// 板の四角（幅は字の幅の見積もり。まとめと試験に使う。描く時の幅は、描いた字の幅に合わせる）。
+    pub rect: Rect,
+    pub fill: Color32,
+    pub stroke: Stroke,
 }
 
 /// run の当たりの四角。
@@ -108,6 +121,18 @@ pub struct Input<'a> {
     pub lang: Lang,
     /// repo ごとの、日（期間の日の順）の run の秒の中ほど（その日に試みが無ければ無い）。空なら、行の右の端の線を描かない。
     pub lines: &'a HashMap<String, Vec<Option<i64>>>,
+    /// 字の幅を量る物（長い待ちの札の幅）。画面は egui の font で量る。無ければ、字の数から見積もる（[`estimate_width`]）。
+    pub measure: Option<Measure<'a>>,
+}
+
+/// 字と大きさ（点）から、描いた時の幅（点）を返す物。
+#[derive(Clone, Copy)]
+pub struct Measure<'a>(pub &'a dyn Fn(&str, f32) -> f32);
+
+impl std::fmt::Debug for Measure<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Measure")
+    }
 }
 
 /// 置いた結果。
@@ -363,8 +388,12 @@ pub(crate) fn top_bar(
 /// 色（gamma の値）の、取り消しの灰色。
 pub(crate) const GREY: [f32; 3] = [0.55, 0.6, 0.68];
 
-/// 札の後ろの色。
-const BADGE_BACK: Color32 = Color32::from_rgba_premultiplied(8, 11, 18, 210);
+/// 札の板の色（暗い地。縁は琥珀色の 1 点）。
+const BADGE_BACK: Color32 = Color32::from_rgba_premultiplied(8, 11, 18, 230);
+const BADGE_EDGE: Stroke = Stroke {
+    width: 1.0,
+    color: theme::AMBER,
+};
 
 pub(crate) fn text(
     pos: Pos2,
@@ -379,7 +408,7 @@ pub(crate) fn text(
         text: text.into(),
         size,
         color,
-        back: None,
+        plate: None,
     }
 }
 
@@ -449,9 +478,13 @@ pub fn stale_text(at: i64, offset: i64, lang: Lang) -> String {
     lang.f("stale", &[("time", time.into())])
 }
 
-/// 長い待ちの札の幅（点）: 字の幅の見積もりと、前後の余白。
-pub fn badge_width(count: usize, longest: i64, lang: Lang) -> f32 {
-    estimate_width(&badge_text(count, longest, lang), BADGE_SIZE) + BADGE_PAD
+/// 長い待ちの札の幅（点）: 字の幅（`measure` で量る。無ければ見積もり）と、前後の余白。
+pub fn badge_width(count: usize, longest: i64, lang: Lang, measure: Option<Measure<'_>>) -> f32 {
+    let text = badge_text(count, longest, lang);
+    measure.map_or_else(
+        || estimate_width(&text, BADGE_SIZE),
+        |m| (m.0)(&text, BADGE_SIZE),
+    ) + BADGE_PAD
 }
 
 /// 長い待ちの札の字（`! 2分38秒`・`! ×3 ・ いちばん長い 2分38秒`）。
@@ -692,17 +725,32 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         })
         .collect();
     let total: f32 = weights.iter().sum::<f32>().max(1.0);
+    // 長い待ちの札の在る行は、札の段の高さを先に取り、残りを段の数で分ける（札の無い行の段の間は狭めない）。
+    let strips: Vec<f32> = input
+        .repos
+        .iter()
+        .map(|repo| {
+            let members = groups.get(repo.as_str()).map_or(&[][..], Vec::as_slice);
+            let long = members
+                .iter()
+                .any(|&v| visible[v].1.wait.is_some_and(|w| w >= BADGE_SECONDS));
+            if long { BADGE_STRIP } else { 0.0 }
+        })
+        .collect();
+    let lanes_avail = (avail - strips.iter().sum::<f32>()).max(0.0);
 
     let mut ry = top;
     for (r, repo) in input.repos.iter().enumerate() {
         let members = groups.get(repo.as_str()).map_or(&[][..], Vec::as_slice);
-        let lh = avail * weights[r] / total;
+        let strip = strips[r];
+        let lh = strip + lanes_avail * weights[r] / total;
         let nl = weights[r];
-        let pitch = ((lh - 8.0) / nl).clamp(1.0, MAX_PITCH);
+        let pitch = ((lh - strip - 8.0) / nl).clamp(1.0, MAX_PITCH);
         let bh = (pitch * LANE_FILL).clamp(3.0, BAR);
-        // 段の塊を、行の縦の真ん中に置く。
+        // 札の段と段の塊を合わせて、行の縦の真ん中に置く（札は、段の塊のすぐ上）。
         let block = pitch * nl;
-        let y0 = ry + (lh - block) / 2.0;
+        let strip_y = ry + (lh - strip - block) / 2.0;
+        let y0 = strip_y + strip;
         let lane_y = |lane: usize| y0 + pitch * lane as f32 + (pitch - bh) / 2.0;
         let name = repo.rsplit('/').next().unwrap_or(repo);
         out.texts.push(text(
@@ -740,14 +788,14 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         }
 
         let mut badges: Vec<(f32, i64)> = Vec::new();
-        let mut badge_y: Vec<f32> = Vec::new();
+        let mut washes: Vec<(f32, f32)> = Vec::new();
         let mut over: Vec<(f32, f32)> = Vec::new();
         for (m, &v) in members.iter().enumerate() {
             let (k, t) = (&visible[v].0, &visible[v].1);
             let row = &input.rows[*k];
             let lane = placed[r][m];
             let wait = t.wait.unwrap_or(0);
-            // 30 秒以上の待ちは、行の地に、その間だけ淡い色を敷く（段に置かない試みの物も）。
+            // 30 秒以上の待ちは、行の地に、その間だけ琥珀色を敷く（段に置かない試みの物も。重なる間は後で 1 つにする）。
             if wait >= WASH_SECONDS {
                 for &(a, b) in &t.waits {
                     let (xa, xb) = (x_of(a).max(lx), x_of(b).min(right));
@@ -756,13 +804,7 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
                     }
                     let mid = (xa + xb) / 2.0;
                     let half = ((xb - xa) / 2.0).max(4.0);
-                    wash(
-                        &mut out.scene,
-                        mid - half,
-                        mid + half,
-                        ry + 2.0,
-                        ry + lh - 2.0,
-                    );
+                    washes.push((mid - half, mid + half));
                 }
             }
             let x_start = x_of(t.front.map_or(t.start, |f| f.0)).max(lx);
@@ -770,14 +812,12 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
                 over.push((x_of(t.start).max(lx), x_of(t.end).min(right)));
                 if wait >= BADGE_SECONDS {
                     badges.push((x_start, wait));
-                    badge_y.push(lane_y(0));
                 }
                 continue;
             };
             let y = lane_y(lane);
             if wait >= BADGE_SECONDS {
                 badges.push((x_start, wait));
-                badge_y.push(y);
             }
             let progress = input
                 .appearing
@@ -884,6 +924,18 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
             out.drawn += 1;
         }
 
+        // 待ちの地: 重なる間を 1 つにして敷く（濃さが重なりの数で変わらない）。
+        washes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut joined: Vec<(f32, f32)> = Vec::new();
+        for (a, b) in washes {
+            match joined.last_mut() {
+                Some(last) if a <= last.1 => last.1 = last.1.max(b),
+                _ => joined.push((a, b)),
+            }
+        }
+        for (a, b) in joined {
+            wash(&mut out.scene, a, b, ry + 2.0, ry + lh - 2.0);
+        }
         // 段に置けなかった試みの数を、その時の所の右に「+N」。
         let starts: Vec<f32> = over.iter().map(|o| o.0).collect();
         for group in clusters(&starts, 40.0) {
@@ -897,14 +949,25 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
                 theme::FG,
             ));
         }
-        // 1 分以上の待ちは「!」と長さの札（まとめた札の右の端より左に始まる札は、1 つにまとめる）。
-        for badge in merge_badges(&badges, |count, longest| badge_width(count, longest, lang)) {
-            let x = badge.x.clamp(lx, right - 40.0);
+        // 1 分以上の待ちは、札の段に「!」と長さの札（待ちの始まりの x。まとめた札の右の端より左に始まる札は、1 つにまとめる）。
+        // 右の端で寄せた札も、前の札に重ねない（[`fit_badges`]）。
+        let width = |count, longest| badge_width(count, longest, lang, input.measure);
+        let merged = merge_badges(&badges, width);
+        for (badge, x) in fit_badges(merged, width, lx, right, BADGE_GAP) {
+            let width = width(badge.count, badge.longest);
+            let rect = Rect::from_min_size(
+                pos2(x, strip_y + (BADGE_STRIP - BADGE_HEIGHT) / 2.0),
+                vec2(width, BADGE_HEIGHT),
+            );
             out.texts.push(Text {
-                back: Some(BADGE_BACK),
+                plate: Some(Plate {
+                    rect,
+                    fill: BADGE_BACK,
+                    stroke: BADGE_EDGE,
+                }),
                 ..text(
-                    pos2(x, badge_y[badge.index] - 1.0),
-                    Align2::LEFT_BOTTOM,
+                    pos2(x + BADGE_PAD / 2.0, rect.center().y),
+                    Align2::LEFT_CENTER,
                     badge_text(badge.count, badge.longest, lang),
                     BADGE_SIZE,
                     theme::AMBER,
@@ -1049,11 +1112,10 @@ fn line(scene: &mut Scene, rect: Rect, values: &[Option<i64>]) {
     }
 }
 
-/// 行の地に、淡い琥珀色を敷く（面。形より下に描く）。
+/// 行の地に、琥珀色を敷く（面。形より下に描く）。
 fn wash(scene: &mut Scene, x0: f32, x1: f32, y0: f32, y1: f32) {
-    let [r, g, b] = theme::WAIT;
     scene.areas.push(Area {
         points: vec![pos2(x0, y0), pos2(x1, y0), pos2(x0, y1), pos2(x1, y1)],
-        color: [r, g, b, 0.14],
+        color: theme::WASH,
     });
 }
