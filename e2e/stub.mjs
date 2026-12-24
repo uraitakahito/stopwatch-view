@@ -129,7 +129,10 @@ const server = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1');
   if (request.method === 'POST' && (url.pathname === '/__control/down' || url.pathname === '/__control/up')) {
     down = url.pathname === '/__control/down';
-    return send(response, 200, { down });
+    // 操りの答えでは、つなぎを閉じる（keep-alive にしない）。試験の client が、down の後に、Node の server が待つ間
+    // （keepAliveTimeout 5 秒と keepAliveTimeoutBuffer 1 秒）の終わりに同じつなぎで up を送ると、server が閉じるのと
+    // 重なって ECONNRESET になり、up が届かずに、後の試験がみな「落ちている振り」を読む。
+    return send(response, 200, { down }, { connection: 'close' });
   }
   if (request.method !== 'GET') return error(response, 405, 'MethodNotAllowed', 'GET だけ');
   if (down && url.pathname !== '/healthz') return error(response, 500, 'InternalError', '落ちている振り');
