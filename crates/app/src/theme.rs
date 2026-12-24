@@ -12,6 +12,9 @@ pub const FG: Color32 = Color32::from_rgb(226, 232, 242);
 /// 待ちの字（長い待ちの札・待ちの数）と、落ちた字（「×」・落ちた数）。暗い地の上で読める明るさにする。
 pub const AMBER: Color32 = Color32::from_rgb(255, 179, 90);
 pub const RED: Color32 = Color32::from_rgb(255, 122, 134);
+/// 通った字（run の板の結果）と、押せる字（「GitHub で開く」・「すべて」）。
+pub const GREEN: Color32 = Color32::from_rgb(110, 231, 168);
+pub const ACCENT: Color32 = Color32::from_rgb(110, 214, 255);
 
 /// 光の段で描く形の色（gamma の値。0〜1）: 動いた・待った・落ちた。
 pub const RUN: [f32; 3] = [0.30, 0.85, 1.0];

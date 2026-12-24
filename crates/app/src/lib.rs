@@ -1,11 +1,13 @@
 //! stopwatch-view の画面（egui）。WebAssembly にして、server が配る。
 //!
-//! 今あるのは、時間の帯の画面（A）。速さの移りの画面（移り）と、run を開く板は、後の版で足す。
+//! 今あるのは、時間の帯の画面（A）と、選んだ run を開く板。速さの移りの画面（移り）は、後の版で足す。
 //! - [`App`]: 画面の状態。HTTP を持たない: 読む物を [`App::requests`] で出し、答えを [`App::answered`] で受ける（ブラウザでは
 //!   `web` が読む）。今の時刻も外から渡す（[`App::set_now`]）。だから native の試験が、答えを渡して画面を見られる。
 //!   字と部品は egui が描き、その下に描く板と形は [`Scene`] にして出す（[`App::scene`]）。
 //! - [`timeline`] は、答えと窓と画面の大きさから、板・形・字・当たりを置く純な関数。決まりの数は芯
 //!   （`stopwatch_view_core::timeline`）に在る。
+//! - [`run`] は、`/api/runs/{id}` の答えと画面の大きさから、run の板の形・字・押す所を置く純な関数。job と step の並びは芯
+//!   （`stopwatch_view_core::run`）に在る。
 //! - [`scene`] は、光の段が描く物（形・板・面）の、ただの値。
 //! - [`light`] は、見た目「ガラスと光」の、GPU で描く段の並び（GPU で動かすのは wasm の時だけ）。
 //! - [`bench`] は、描く速さを測る入口（URL の `#bench=<数>`）の、作り物の画面と、枚の時刻の数え。
@@ -18,6 +20,7 @@ pub mod bench;
 // GPU で動かす所（light/run.rs）は wasm の時だけ在り、native では段の表を試験だけが読む。
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub mod light;
+pub mod run;
 pub mod scene;
 pub mod theme;
 pub mod timeline;
@@ -27,7 +30,7 @@ mod web;
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{Rect, RichText};
-use stopwatch_view_core::api::{ReposAnswer, RunRow, TimelinesAnswer};
+use stopwatch_view_core::api::{ReposAnswer, RunAnswer, RunRow, TimelinesAnswer};
 use stopwatch_view_core::timeline::{
     DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, duration_text, next_long_wait,
     parse_rfc3339, rfc3339, times,
@@ -61,6 +64,8 @@ pub enum Request {
     },
     /// `/api/timelines`（下の 8 日の帯）。
     Overview { window: Window },
+    /// `/api/runs/{id}`（開いた run の板）。
+    Run { id: i64 },
 }
 
 impl Request {
@@ -82,6 +87,7 @@ impl Request {
             Self::Repos => "/api/repos".to_owned(),
             Self::Timelines { window, repo } => format!("/api/timelines?{}", query(window, repo)),
             Self::Overview { window } => format!("/api/timelines?{}", query(window, &None)),
+            Self::Run { id } => format!("/api/runs/{id}"),
         }
     }
 }
@@ -100,6 +106,38 @@ pub struct Status {
     pub selected: String,
     /// 窓（`<from>/<to>`。RFC 3339）。
     pub window: String,
+    /// run の板: 閉じていれば空、`loading`・`ready`・`error`。
+    pub panel: &'static str,
+    /// run の板に出している試みの job の数と、GitHub の画面（読めていなければ 0 と空）。
+    pub panel_jobs: usize,
+    pub panel_url: String,
+}
+
+/// 読んだ run（id ごとに、memory に控える）。
+#[derive(Debug, Default)]
+struct RunEntry {
+    answer: Option<RunAnswer>,
+    /// 答えが無い時の、読めなかった訳。
+    failure: Option<String>,
+    asking: bool,
+    /// 最後に読めた時刻（ミリ秒）。
+    at: f64,
+}
+
+impl RunEntry {
+    /// 読み直すか: まだ読んでいない、または、終わっていない試みが在り、前に読んでから 15 秒たった。
+    fn due(&self, now_ms: f64) -> bool {
+        if self.asking {
+            return false;
+        }
+        match &self.answer {
+            None => self.failure.is_none(),
+            Some(answer) => {
+                answer.attempts.iter().any(|a| a.run.finished_at.is_none())
+                    && now_ms - self.at >= POLL_MS
+            }
+        }
+    }
 }
 
 /// 画面。
@@ -145,8 +183,18 @@ pub struct App {
     dragging: bool,
     /// 長い待ちの数の板で、前に選んだ run の始まりと id（次は、それより後に始まった長い待ち）。
     long_after: Option<(i64, i64)>,
-    /// 最後に描いた枚。
+    /// 読んだ run（run の板）。
+    runs: HashMap<i64, RunEntry>,
+    /// run の板で選んだ試みの番号・job の id・step をみな出すか（run を選び直すと戻す）。
+    attempt: Option<u32>,
+    job: Option<i64>,
+    all_steps: bool,
+    /// run の板の「GitHub で開く」を押した時の行き先（ブラウザが新しい tab で開き、取り去る）。
+    open: Option<String>,
+    /// 最後に描いた枚: 帯の画面の置き方と、run の板と、両方を合わせた形。
     layout: Layout,
+    panel: Option<run::Placed>,
+    scene: Scene,
 }
 
 impl Default for App {
@@ -217,7 +265,14 @@ impl App {
             repos_retry_at: 0.0,
             dragging: false,
             long_after: None,
+            runs: HashMap::new(),
+            attempt: None,
+            job: None,
+            all_steps: false,
+            open: None,
             layout: Layout::default(),
+            panel: None,
+            scene: Scene::default(),
         }
     }
 
@@ -245,9 +300,27 @@ impl App {
         self.window
     }
 
-    /// 選んだ run の id。
+    /// 選んだ run の id（run の板を開いている run）。
     pub fn selected(&self) -> Option<i64> {
         self.selected
+    }
+
+    /// run を選ぶ（無ければ、run の板を閉じる）。選び直したら、板で選んだ試みと job を戻し、読めなかった run は忘れる
+    /// （開き直すと読み直す）。
+    fn select(&mut self, id: Option<i64>) {
+        if id == self.selected {
+            return;
+        }
+        self.selected = id;
+        self.attempt = None;
+        self.job = None;
+        self.all_steps = false;
+        self.runs.retain(|_, e| e.answer.is_some() || e.asking);
+    }
+
+    /// 「GitHub で開く」を押した時の行き先を取り去る（ブラウザが新しい tab で開く）。
+    pub fn take_open(&mut self) -> Option<String> {
+        self.open.take()
     }
 
     /// 今、読みに行く物（読み終えるまで、同じ物は 2 度出さない）。窓が今に付いて動くなら、先に窓を今に合わせる。
@@ -288,6 +361,13 @@ impl App {
             out.push(Request::Overview {
                 window: Window::latest(now, MAX_WINDOW_SECONDS),
             });
+        }
+        if let Some(id) = self.selected {
+            let entry = self.runs.entry(id).or_default();
+            if entry.due(self.now_ms) {
+                entry.asking = true;
+                out.push(Request::Run { id });
+            }
         }
         out
     }
@@ -336,6 +416,20 @@ impl App {
                         .collect();
                     let counts = density(&starts, window.from, window.to, OVERVIEW_BINS);
                     self.overview = Some((*window, counts));
+                }
+            }
+            Request::Run { id } => {
+                let entry = self.runs.entry(*id).or_default();
+                entry.asking = false;
+                match read::<RunAnswer>(status, body) {
+                    Ok(answer) => {
+                        entry.answer = Some(answer);
+                        entry.failure = None;
+                        entry.at = self.now_ms;
+                    }
+                    // 前の答えが在れば、それを出したまま、15 秒後に読み直す。
+                    Err(_) if entry.answer.is_some() => entry.at = self.now_ms,
+                    Err(why) => entry.failure = Some(why),
                 }
             }
         }
@@ -387,6 +481,11 @@ impl App {
     }
 
     fn place(&self, screen: Rect) -> Layout {
+        let reserve = if self.selected.is_some() {
+            run::reserve(screen)
+        } else {
+            0.0
+        };
         let repos = self.repos();
         let appearing: HashMap<(i64, u32), f32> = self
             .born
@@ -414,8 +513,32 @@ impl App {
                 .as_ref()
                 .filter(|_| self.answer.is_some())
                 .map(|_| (self.loaded_at / 1000.0).floor() as i64),
+            reserve,
         };
         layout(&input, screen)
+    }
+
+    /// run の板を置く（選んだ run が無ければ無い）。
+    fn place_panel(&self, screen: Rect) -> Option<run::Placed> {
+        let id = self.selected?;
+        let entry = self.runs.get(&id);
+        let content = match (
+            entry.and_then(|e| e.answer.as_ref()),
+            entry.and_then(|e| e.failure.as_deref()),
+        ) {
+            (Some(answer), _) => run::Content::Ready(answer),
+            (None, Some(why)) => run::Content::Failed(why),
+            (None, None) => run::Content::Loading,
+        };
+        let input = run::Input {
+            content,
+            attempt: self.attempt,
+            job: self.job,
+            all_steps: self.all_steps,
+            now: self.now(),
+            offset: self.offset,
+        };
+        Some(run::place(&input, screen))
     }
 
     /// 窓を手で動かした（今に付いて動くのをやめる。未来へは、窓の 1 割まで）。
@@ -439,8 +562,16 @@ impl App {
 
     fn screen(&mut self, ui: &mut egui::Ui) {
         let screen = ui.max_rect();
-        let before = (self.window, self.selected);
+        let before = (
+            self.window,
+            self.selected,
+            self.attempt,
+            self.job,
+            self.all_steps,
+            self.runs.len(),
+        );
         let mut placed = self.place(screen);
+        let mut panel = self.place_panel(screen);
 
         // 帯の板: 掴んで動かす・ホイールとつまみで寄せる・押して選ぶ・重ねて中身を見る。
         let lanes = ui.interact(
@@ -472,7 +603,8 @@ impl App {
         if lanes.clicked()
             && let Some(pos) = lanes.interact_pointer_pos()
         {
-            self.selected = placed.hit(pos).map(|k| self.rows()[k].id);
+            let id = placed.hit(pos).map(|k| self.rows()[k].id);
+            self.select(id);
         }
         // 下の 8 日の帯: 押した・掴んだ所を、窓の真ん中にする。
         let strip = ui.interact(
@@ -510,7 +642,7 @@ impl App {
                 let (start, id, _) = runs[k];
                 self.long_after = Some((start, id));
                 self.move_window(self.window.centered(start));
-                self.selected = Some(id);
+                self.select(Some(id));
             }
         }
         ui.interact(
@@ -520,9 +652,43 @@ impl App {
         )
         .on_hover_text("次の版");
         self.dragging = lanes.dragged() || strip.dragged();
+        // run の板（帯の部品より後に置くので、重ねた時は板が上で受ける）: 押す所と、Esc で閉じる。
+        if let Some(p) = &panel {
+            let area = ui.interact(p.rect, egui::Id::unique("run-panel"), egui::Sense::click());
+            let target = area.hover_pos().and_then(|pos| p.hit(pos));
+            if target.is_some() {
+                area.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if area.clicked()
+                && let Some(target) = area.interact_pointer_pos().and_then(|pos| p.hit(pos))
+            {
+                match target {
+                    run::Target::Close => self.select(None),
+                    run::Target::GitHub => self.open = p.url.clone(),
+                    run::Target::Attempt(n) => {
+                        self.attempt = Some(n);
+                        self.job = None;
+                    }
+                    run::Target::Job(id) => self.job = Some(id),
+                    run::Target::Steps => self.all_steps = !self.all_steps,
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.select(None);
+            }
+        }
 
-        if (self.window, self.selected) != before {
+        let after = (
+            self.window,
+            self.selected,
+            self.attempt,
+            self.job,
+            self.all_steps,
+            self.runs.len(),
+        );
+        if after != before {
             placed = self.place(screen);
+            panel = self.place_panel(screen);
         } else if let Some(pos) = lanes.hover_pos()
             && let Some(k) = placed.hit(pos)
         {
@@ -530,19 +696,57 @@ impl App {
             let now = self.now();
             lanes.on_hover_ui_at_pointer(|ui| tooltip(ui, &row, now));
         }
-        for t in &placed.texts {
-            put(ui, t);
+        let mut scene = placed.scene.clone();
+        match &panel {
+            // 重ねた板の下の字は、板の高さの所だけ板の左で切り、みな淡くする。
+            Some(p) if p.overlay => {
+                run::cover(&mut scene, screen, p.rect);
+                let left = Rect::from_min_max(screen.min, egui::pos2(p.rect.min.x, screen.max.y));
+                for t in &placed.texts {
+                    let dim = Text {
+                        color: t.color.gamma_multiply(0.45),
+                        ..t.clone()
+                    };
+                    if (p.rect.min.y..=p.rect.max.y).contains(&t.pos.y) {
+                        ui.scope(|ui| {
+                            ui.set_clip_rect(left);
+                            put(ui, &dim);
+                        });
+                    } else {
+                        put(ui, &dim);
+                    }
+                }
+            }
+            _ => {
+                for t in &placed.texts {
+                    put(ui, t);
+                }
+            }
         }
+        if let Some(p) = &panel {
+            scene.instances.extend_from_slice(&p.scene.instances);
+            scene.panels.extend_from_slice(&p.scene.panels);
+            for t in &p.texts {
+                put(ui, t);
+            }
+        }
+        self.scene = scene;
         self.layout = placed;
+        self.panel = panel;
     }
 
     fn rows(&self) -> &[RunRow] {
         self.answer.as_ref().map_or(&[], |a| &a.runs)
     }
 
-    /// 最後に描いた枚の、egui の下に描く板と形。
+    /// 最後に描いた枚の、egui の下に描く板と形（帯の画面と、run の板）。
     pub fn scene(&self) -> &Scene {
-        &self.layout.scene
+        &self.scene
+    }
+
+    /// 最後に描いた枚の run の板（閉じていれば無い）。
+    pub fn panel(&self) -> Option<&run::Placed> {
+        self.panel.as_ref()
     }
 
     /// 最後に描いた枚の置き方。
@@ -597,6 +801,22 @@ impl App {
                 rfc3339(self.window.from).unwrap_or_default(),
                 rfc3339(self.window.to).unwrap_or_default()
             ),
+            panel: match self.selected.map(|id| self.runs.get(&id)) {
+                None => "",
+                Some(Some(RunEntry {
+                    answer: Some(_), ..
+                })) => "ready",
+                Some(Some(RunEntry {
+                    failure: Some(_), ..
+                })) => "error",
+                Some(_) => "loading",
+            },
+            panel_jobs: self.panel.as_ref().map_or(0, |p| p.jobs),
+            panel_url: self
+                .panel
+                .as_ref()
+                .and_then(|p| p.url.clone())
+                .unwrap_or_default(),
         }
     }
 }

@@ -36,7 +36,7 @@ test('/healthz は、画面を埋め込んだ build（web=built）', async ({ re
   expect(await health.json()).toMatchObject({ status: 'ok', web: 'built' });
 });
 
-test('run を押すと選び、URL の # に run= を書く', async ({ page }) => {
+test('run を押すと選び、URL の # に run= を書き、run の板を開く', async ({ page }) => {
   const problems = collectProblems(page);
   await openReady(page);
   // 画面が書く、押すと必ずその run に当たる点（画面の点。canvas は左上が 0,0 で、画素の比は 1）。
@@ -47,5 +47,6 @@ test('run を押すと選び、URL の # に run= を書く', async ({ page }) =
   await page.mouse.click(x, y);
   await expect(body(page)).toHaveAttribute('data-selected', run);
   await expect.poll(() => new URL(page.url()).hash).toBe(`#view=timeline&run=${run}`);
+  await expect(body(page)).toHaveAttribute('data-panel', 'ready');
   expect(problems).toEqual([]);
 });
