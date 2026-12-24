@@ -24,6 +24,7 @@ ci/test-docs-only.sh             # PR が文書だけを変えたかの判じ（
 ci/test-pull-image.sh            # image の取りのやり直し（ci/pull-image.sh）の試験（偽の docker で打つ）
 cargo deny --workspace check advisories licenses   # 依存の弱点と license（cargo-deny が要る。CI の job advisories）
 ci/build-web.sh                  # 画面を WebAssembly にして、server が埋め込む置き場に置く
+(cd e2e && pnpm install --frozen-lockfile && pnpm test)   # 画面のブラウザの試験（下の「ブラウザの試験」。先に ci/build-web.sh）
 mdbook build docs                # この本を作る
 shellcheck ci/*.sh               # ci/ の script の書き方
 ```
@@ -35,10 +36,11 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `crates/server/` | server（package `stopwatch-view`・binary `stopwatch-view-server`）。`src/config.rs` 設定・`src/guard.rs` アクセス制御（パスごとの時間切れも）・`src/errors.rs` 断る答えの形と字・`src/lib.rs` パス（`/healthz` と、層の重ね方）と設定の既定・`src/web.rs` 画面を配るパス・`src/licenses.rs` 許しの文のパス（`/licenses/<名>`）・`src/api.rs` 画面が読むパス（`/api/…`。[画面が読む API](api.md)）・`src/upstream.rs` actions-stopwatch を呼ぶ所・`src/cache.rs` 読んだ答えの控え・`build.rs` build した画面（無ければ代わりの物）を埋め込む支度。試験の偽の actions-stopwatch は `tests/common/stopwatch.rs` |
 | `crates/server/web-src/` | 画面の入口の HTML・style・起こす script・tab の印（`index.html`・`app.css`・`boot.js`・`favicon.svg`）。inline の script・style は書かない（CSP が断る） |
 | `crates/server/web/` | build した画面（`stopwatch_view.js`・`stopwatch_view_bg.wasm`）。`ci/build-web.sh` が置く。**git には入れない** |
-| `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`）・`src/scene.rs` 光の段が描く物（形・板・面）・`src/light.rs` 光の段の並び・`src/light/*.wgsl` 段の shader・`src/light/run.rs` 段を GPU で動かす所（wasm の時だけ）・`src/bench.rs` 描く速さを測る入口・`src/theme.rs` 色・`src/web.rs` ブラウザの入口（wasm の時だけ）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen・bytemuck は wasm の時だけの依存 |
-| `crates/core/` | 芯（package `stopwatch-view-core`）。`src/api.rs` server が画面に返す答えの形（serde）・`src/trends.rs` 速さの移りの計算（純な関数）。画面を持たず、async でもない。server と画面の両方が使う（wasm でも build する。呼ぶ側の crate には依らない） |
+| `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`。読む物を出し、答えを受ける）・`src/timeline.rs` 時間の帯の置き方（答えと窓と大きさから板・形・字・当たりを作る純な関数）・`src/scene.rs` 光の段が描く物（形・板・面）・`src/light.rs` 光の段の並び・`src/light/*.wgsl` 段の shader・`src/light/run.rs` 段を GPU で動かす所（wasm の時だけ）・`src/bench.rs` 描く速さを測る入口・`src/theme.rs` 色・`src/web.rs` ブラウザの入口（wasm の時だけ。同じ源の server を `ehttp` で読む・URL の `#`・`data-` の欄）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen・bytemuck・ehttp は wasm の時だけの依存 |
+| `crates/core/` | 芯（package `stopwatch-view-core`）。`src/api.rs` server が画面に返す答えの形（serde）・`src/trends.rs` 速さの移りの計算・`src/timeline.rs` 時間の帯の窓・段・目盛り・待ちの札・窓の数（どれも純な関数。決まりは [画面](screen.md)）。画面を持たず、async でもない。server と画面の両方が使う（wasm でも build する。呼ぶ側の crate には依らない） |
 | `crates/actions-stopwatch-client/` | actions-stopwatch を呼ぶ側の crate（package `actions_stopwatch_client`）。`model/` の定義から `ci/gen.sh` が作った物で、**手で直さない** |
 | `model/` | actions-stopwatch の定義（Smithy）。`actions-stopwatch/` は actions-stopwatch の release の tag の `model/model/` をそのまま写した物、`smithy-build.json` は呼ぶ側の crate だけを作る設定、`smithy-lock.json` は生成器とその依存の jar の一覧（`ci/gen.sh --lock` が書く） |
+| `e2e/` | 画面のブラウザの試験（Playwright。下の「ブラウザの試験」）。`stub.mjs` 偽の actions-stopwatch・`make-stub-data.mjs` その見本の行（`stub-data.json`）を作る物・`tests/` 試験 |
 | `ci/` | CI と手元で流す script（下の表） |
 | `docs/` | この本（mdBook） |
 
@@ -61,6 +63,14 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 描き、左上に、描き方・`devicePixelRatio`・canvas の画素の数・終わりの 2 秒の FPS・枚の間（`performance.now()` の差）の p50 と p95 を
 出す。GPU の無い環境（SwiftShader など）の値は、測りにならない。
 
+## ブラウザの試験
+
+`e2e/` は、画面を本物のブラウザ（Playwright の Chromium）で開く試験です。偽の actions-stopwatch（`e2e/stub.mjs`）と、同じ commit の `stopwatch-view-server` を、それぞれ `127.0.0.1:0` で起こし、起きた行の `listen=` から port を読んで向けます（`e2e/playwright.config.ts`）。Node の版は `e2e/.node-version`、依存は `e2e/pnpm-lock.yaml` のとおりで、公開から 2 日たっていない版は入れません（`e2e/pnpm-workspace.yaml`）。
+
+- 見る物: 開くと console の誤りと CSP の違反が無く、帯を描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
+- 見本の行（`e2e/stub-data.json`）は、`e2e/make-stub-data.mjs` が決まった種の乱数で作り、repo に入れます（作り直すのは `cd e2e && pnpm stub-data`）。本物から取るのは数の形（repo・workflow・run の数・待ちと長さの分位・落ちた数・重なり）だけで、名と字はみな作り物です。時刻は終わりからの秒で持ち、`stub.mjs` が起きた時の今に合わせてずらします。
+- 起こす server は、既定では `cargo build` してから `target/debug/stopwatch-view-server` を使います。`STOPWATCH_VIEW_E2E_SERVER` で binary を、`STOPWATCH_VIEW_E2E_CHANNEL` で入っているブラウザ（`chrome` など）を指せます。Chromium は `pnpm exec playwright install --only-shell chromium` で入れます。
+
 ## ci/ の script
 
 | file | 中身 |
@@ -79,10 +89,11 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 
 | job | 中身 |
 |---|---|
-| `changes` | PR が文書だけを変えたかを判じる。文書だけなら、`web`・`image`・`advisories` を飛ばす |
+| `changes` | PR が文書だけを変えたかを判じる。文書だけなら、`web`・`e2e`・`image`・`advisories` を飛ばす |
 | `test` | fmt・clippy（native と wasm）・`cargo test`（と、呼ぶ側の crate の試験）・字の見張り・ci の script の試験 |
 | `model` | 定義の写しが actions-stopwatch の tag の物と同じか（`ci/check-model-copy.sh`）と、定義から作り直した crate が入れてある物と同じか（`ci/gen.sh --check`） |
 | `web` | 画面を build し、それを埋め込んだ server の試験を流す（`/healthz` の `web` が `built`） |
+| `e2e` | arm64 の runner で、画面を build し、それを埋め込んだ server（debug）を、偽の actions-stopwatch（`e2e/stub.mjs`）に向けて起こし、Chromium で画面の試験を流す（落ちたら、報告と写しを残す） |
 | `image` | arm64 の runner で `Containerfile` から image を作り、`ci/check-image.sh` と `ci/smoke-image.sh` で見る。元の image は `ci/pull-image.sh` で先に取る（ECR Public から。Docker Hub からは取らない） |
 | `advisories` | cargo-deny で、依存の弱点と license を見る（PR ごとと、週に 1 度） |
 

@@ -1,10 +1,11 @@
 //! stopwatch-view の芯。
 //!
 //! ここには、server が画面に返す答えの形（[`api`]。run・job・step・待ちと動きの区間）と、画面の純な計算
-//! （[`trends`]。速さの移りのまとめ）を置く。画面を持たず、async でもなく、外にも触らない。server と画面（`crates/app`）の
-//! 両方が使う。時間の帯の位置の計算は、後で足す。
+//! （[`trends`]。速さの移りのまとめ・[`timeline`]。時間の帯の窓・段・目盛り・待ちの札・窓の数）を置く。画面を持たず、
+//! async でもなく、外にも触らない。server と画面（`crates/app`）の両方が使う。
 
 pub mod api;
+pub mod timeline;
 pub mod trends;
 
 /// 製品の名（画面の題・記録の行に出す字）。

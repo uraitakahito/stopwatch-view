@@ -1,5 +1,5 @@
 # 見るのは、stopwatch-view を build する target の依存だけ（server と試験を動かす macOS・Linux と、画面の wasm）。
-# 画面の crate（eframe）は、ほかの target（Windows・Android など）だけの依存を多く持つが、それは build も配りもしない。
+# 画面の crate（eframe・ehttp）は、ほかの target（Windows・Android など）だけの依存を多く持つが、それは build も配りもしない。
 [graph]
 targets = [
   "aarch64-apple-darwin",
@@ -9,6 +9,9 @@ targets = [
   "aarch64-unknown-linux-musl",
   "wasm32-unknown-unknown",
 ]
+# ureq（と、その先の TLS の crate）は、ehttp の native の時だけの依存。stopwatch-view は ehttp を wasm の時にだけ使うので、
+# build しない。cargo-deny は target を辺ごとに見る（wasm の辺の先の、native の辺も拾う）ので、名指して外す。
+exclude = ["ureq"]
 
 # 弱点の見張り（cargo deny check advisories）。CI が PR ごとと週に 1 度流す。
 [advisories]

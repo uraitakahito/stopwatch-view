@@ -1,12 +1,31 @@
 //! ブラウザの入口（wasm の時だけ）。JavaScript（`boot.js`）が [`WebHandle`] を作り、canvas を渡して起こす。
 //!
-//! 画面（[`App`]）を canvas に出し、その下に光の段（[`Light`]）で地・板・形を描く。URL の `#bench=<数>` で起こすと、画面の
-//! 代わりに、描く速さを測る作り物の画面（[`Bench`]）を、時の窓を動かし続けて描き、左上に測った値を出す。
+//! 画面（[`App`]）を canvas に出し、その下に光の段（[`Light`]）で地・板・形を描く。ここは薄い層:
+//! - 初めの条件を URL の `#` から決め、今の時刻・その地の時刻のずれ・動きを減らす設定（`prefers-reduced-motion`）を渡す。
+//! - 画面が求めた物（[`App::requests`]）を、同じ源の server から `ehttp`（fetch）で読み、答えを画面に渡す。tab が隠れている間は
+//!   読まない（見えるようになったら描き直す）。
+//! - 条件が替わったら、URL の `#` を書き替える（戻るの履歴を増やさない。窓を掴んでいる間は書かない）。
+//! - 画面の今の状態を、`document.body` の `data-` の欄に書く（`data-state`・`data-drawn`・`data-probe`・`data-probe-run`・
+//!   `data-selected`・`data-window`。ブラウザの試験が読む）。
+//! - 次に読む時（15 秒）と、新しい run が出てくる間（0.1 秒ごと）だけ描き直しを求める。ほかの間は止まっている。
+//!
+//! URL の `#bench=<数>` で起こすと、画面の代わりに、描く速さを測る作り物の画面（[`Bench`]）を、時の窓を動かし続けて描き、
+//! 左上に測った値を出す。
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
 use crate::bench::{self, Bench, LOOP_SECONDS, Pace};
 use crate::light::Light;
-use crate::{App, theme};
+use crate::{App, POLL_MS, Request, Status, theme};
+
+/// 読んだ答えの置き場（読み終えた側が置き、描く側が取る）。状態の番号（届かなければ 0）と本文。
+type Inbox = Arc<Mutex<Vec<(Request, u16, Vec<u8>)>>>;
+
+/// 新しい run が出てくる間の、描き直しの間。
+const APPEAR_TICK: Duration = Duration::from_millis(100);
 
 /// JavaScript から起こす取っ手。
 #[wasm_bindgen]
@@ -30,7 +49,8 @@ impl WebHandle {
     #[wasm_bindgen]
     pub async fn start(&self, canvas: web_sys::HtmlCanvasElement) -> Result<(), JsValue> {
         let window = web_sys::window().ok_or("no window")?;
-        let bars = window.location().hash().ok().and_then(|h| bench::bars(&h));
+        let hash = window.location().hash().unwrap_or_default();
+        let bars = bench::bars(&hash);
         let target = canvas.clone();
         self.runner
             .start(
@@ -46,9 +66,17 @@ impl WebHandle {
                         .ok_or("eframe did not provide a wgpu render state")?;
                     let light = Light::new(state);
                     log::info!("光の描き方: {}", light.plan_name());
+                    watch_visibility(&window, cc.egui_ctx.clone());
+                    // その地の時刻の、UTC から東への分（`getTimezoneOffset` は西への分）。
+                    let offset = -web_sys::js_sys::Date::new_0().get_timezone_offset() as i32;
+                    let mut app = App::starting(&hash, now_ms(), offset);
+                    app.set_reduced_motion(reduced_motion(&window));
                     Ok(Box::new(Shell {
-                        app: App::default(),
+                        written_hash: app.hash(),
+                        app,
                         light,
+                        inbox: Inbox::default(),
+                        written: None,
                         bench: bars.map(|n| Measure::new(n, window, target)),
                     }))
                 }),
@@ -57,10 +85,49 @@ impl WebHandle {
     }
 }
 
-/// 画面と、その下に描く光の段と、測る入口。
+/// 今の時刻（UNIX の時刻。ミリ秒）。
+fn now_ms() -> f64 {
+    web_sys::js_sys::Date::now()
+}
+
+/// 動きを減らす設定か。
+fn reduced_motion(window: &web_sys::Window) -> bool {
+    window
+        .match_media("(prefers-reduced-motion: reduce)")
+        .ok()
+        .flatten()
+        .is_some_and(|q| q.matches())
+}
+
+/// tab が見えるようになったら、描き直す（隠れている間に止めていた読み直しを、すぐする）。
+fn watch_visibility(window: &web_sys::Window, ctx: egui::Context) {
+    let Some(document) = window.document() else {
+        return;
+    };
+    // 画面を閉じるまで聞くので、手放さない。
+    let act = Closure::<dyn Fn()>::new(move || ctx.request_repaint()).into_js_value();
+    if let Err(error) =
+        document.add_event_listener_with_callback("visibilitychange", act.unchecked_ref())
+    {
+        log::warn!("tab の見え方を聞けない: {error:?}");
+    }
+}
+
+/// tab が見えているか。
+fn visible() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .is_none_or(|d| d.visibility_state() == web_sys::VisibilityState::Visible)
+}
+
+/// 画面と、その下に描く光の段と、外につなぐ物と、測る入口。
 struct Shell {
     app: App,
     light: Light,
+    inbox: Inbox,
+    /// `data-` の欄に書いてある状態と、URL に書いてある `#`。
+    written: Option<Status>,
+    written_hash: String,
     /// `#bench=<数>` で起こした時だけ在る。
     bench: Option<Measure>,
 }
@@ -114,6 +181,43 @@ impl Measure {
     }
 }
 
+impl Shell {
+    /// 画面の 1 枚: 答えを渡し、求めた物を読み、描き、URL と `data-` の欄を書き、次に描く時を決める。
+    fn timeline(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        self.app.set_now(now_ms());
+        let answers = self
+            .inbox
+            .lock()
+            .map(|mut inbox| std::mem::take(&mut *inbox))
+            .unwrap_or_default();
+        for (request, status, body) in answers {
+            self.app.answered(&request, status, &body);
+        }
+        if visible() {
+            for request in self.app.requests() {
+                fetch(request, self.inbox.clone(), ctx.clone());
+            }
+        }
+        self.app.ui(ui);
+        let hash = self.app.hash();
+        if hash != self.written_hash && !self.app.dragging() {
+            rewrite(&hash);
+            self.written_hash = hash;
+        }
+        let status = self.app.status();
+        if self.written.as_ref() != Some(&status) {
+            write(&status);
+            self.written = Some(status);
+        }
+        if self.app.animating() {
+            ctx.request_repaint_after(APPEAR_TICK);
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(POLL_MS as u64));
+        }
+    }
+}
+
 impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         // 光の段は、egui の部品と字のどれよりも下に描く（描く物が決まるのは部品を並べた後なので、先に置き場だけを取る）。
@@ -121,7 +225,7 @@ impl eframe::App for Shell {
         let screen = ui.ctx().viewport_rect();
         let shape = match &mut self.bench {
             None => {
-                self.app.ui(ui);
+                self.timeline(ui);
                 self.light.draw(self.app.scene(), screen)
             }
             Some(measure) => {
@@ -149,5 +253,66 @@ impl eframe::App for Shell {
             }
         };
         ui.painter().set(slot, shape);
+    }
+}
+
+/// `request` を読み、答えを `inbox` に置いて、描き直しを求める。
+fn fetch(request: Request, inbox: Inbox, ctx: egui::Context) {
+    let path = request.path();
+    ehttp::fetch(ehttp::Request::get(&path), move |response| {
+        let (status, body) = match response {
+            Ok(response) => (response.status, response.bytes),
+            Err(error) => {
+                log::warn!("{path} を読めない: {error}");
+                (0, Vec::new())
+            }
+        };
+        if let Ok(mut inbox) = inbox.lock() {
+            inbox.push((request, status, body));
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// URL の `#` から後ろを `hash` に書き替える。履歴を増やさない（「戻る」は今のまま）。
+fn rewrite(hash: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let location = window.location();
+    let url = format!(
+        "{}{}{hash}",
+        location.pathname().unwrap_or_default(),
+        location.search().unwrap_or_default()
+    );
+    if let Err(error) = window
+        .history()
+        .and_then(|history| history.replace_state_with_url(&JsValue::NULL, "", Some(&url)))
+    {
+        log::warn!("URL の # を書けない: {error:?}");
+    }
+}
+
+/// 今の状態を、`document.body` の `data-` の欄に書く。
+fn write(status: &Status) {
+    let Some(body) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.body())
+    else {
+        return;
+    };
+    let data = body.dataset();
+    for (name, value) in [
+        ("state", status.state.to_owned()),
+        ("drawn", status.drawn.to_string()),
+        ("probe", status.probe.clone()),
+        // `probeRun` は、属性の名では `data-probe-run`。
+        ("probeRun", status.probe_run.clone()),
+        ("selected", status.selected.clone()),
+        ("window", status.window.clone()),
+    ] {
+        if let Err(error) = data.set(name, &value) {
+            log::warn!("data-{name} を書けない: {error:?}");
+        }
     }
 }

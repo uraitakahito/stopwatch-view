@@ -1,23 +1,474 @@
-//! 画面（[`App`]）の試験。egui_kittest で、部品を名で引いて見る（絵の比べはしない）。
+//! 画面（[`App`]）の試験。作り物の答えを渡し、egui_kittest で部品を名で引いて見る（絵の比べはしない）と、置き方
+//! （[`layout`]）の形を数えて見る。
 //!
 //! 日本語の字は、試験の font に無いので、描けない字を許す（部品は名で引くので、字が描けなくても見られる）。
 #![cfg(not(target_arch = "wasm32"))]
 
+use std::collections::HashMap;
+
+use egui::{Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
-use stopwatch_view_app::{App, WIP};
+use stopwatch_view_app::scene::Kind;
+use stopwatch_view_app::timeline::{BADGE_WIDTH, Input, layout};
+use stopwatch_view_app::{App, Request};
+use stopwatch_view_core::api::{RunRow, Span, TimelinesAnswer};
+use stopwatch_view_core::timeline::Window;
+use time::OffsetDateTime;
+
+/// 今（2026-12-17T07:00:00Z。日本の時刻で 16:00）。
+const NOW: i64 = 1_797_490_800;
+const JST: i32 = 540;
+
+fn at(t: i64) -> OffsetDateTime {
+    OffsetDateTime::from_unix_timestamp(t).unwrap()
+}
+
+/// `queued`（今からの秒。負は前）に始まり、`wait` 秒待って、`run` 秒動いた試み（`run` が無ければ走っている）。
+fn row(
+    id: i64,
+    repo: &str,
+    queued: i64,
+    wait: i64,
+    run: Option<i64>,
+    conclusion: Option<&str>,
+) -> RunRow {
+    let q = NOW + queued;
+    let started = q + wait;
+    let finished = run.map(|r| started + r);
+    RunRow {
+        id,
+        attempt: 1,
+        repo: repo.to_owned(),
+        workflow: ".github/workflows/build.yml".to_owned(),
+        run_number: id,
+        title: Some(format!("Add feature {id}")),
+        branch: Some("main".to_owned()),
+        event: "push".to_owned(),
+        status: if run.is_some() {
+            "completed"
+        } else {
+            "in_progress"
+        }
+        .to_owned(),
+        conclusion: conclusion.map(str::to_owned),
+        hit_time_limit: false,
+        queued_at: at(q),
+        started_at: Some(at(started)),
+        finished_at: finished.map(at),
+        seen_at: at(finished.unwrap_or(NOW)),
+        waiting: vec![Span {
+            start: at(q),
+            end: Some(at(started)),
+        }],
+        running: vec![Span {
+            start: at(started),
+            end: finished.map(at),
+        }],
+        jobs_known: true,
+        wait_seconds: Some(wait),
+        duration_seconds: finished.map(|f| f - q),
+        url: format!("https://github.com/{repo}/actions/runs/{id}"),
+    }
+}
+
+const ALPHA: &str = "example/alpha";
+const BETA: &str = "example/beta";
+
+/// 作り物の答え: alpha に 21 本（うち 12 本は同じ時に重なる・3 本は近い長い待ち・落ちた 1 本・取り消し 1 本・走っている 1 本・
+/// job を聞いていない 1 本）、beta に 3 本。
+fn rows() -> Vec<RunRow> {
+    let mut rows = Vec::new();
+    // 3 時間前に 12 本が同時に重なる（段は 10 まで。2 本は「+2」）。
+    for k in 0..12 {
+        rows.push(row(
+            100 + k,
+            ALPHA,
+            -3 * 3600 + k,
+            4,
+            Some(600),
+            Some("success"),
+        ));
+    }
+    // 2 時間前に、近い長い待ち 3 つ（まとめて 1 つの札）。
+    rows.push(row(200, ALPHA, -2 * 3600, 75, Some(60), Some("success")));
+    rows.push(row(
+        201,
+        ALPHA,
+        -2 * 3600 + 30,
+        158,
+        Some(60),
+        Some("failure"),
+    ));
+    rows.push(row(
+        202,
+        ALPHA,
+        -2 * 3600 + 60,
+        90,
+        Some(60),
+        Some("success"),
+    ));
+    // 離れた所に、1 つだけの長い待ち。
+    rows.push(row(203, ALPHA, -3600, 61, Some(30), Some("cancelled")));
+    // 30 秒の待ち（地に淡い色）と、10 秒の待ち（帯の太さより短いので、左に小さな印）。
+    rows.push(row(204, ALPHA, -1800, 30, Some(20), Some("success")));
+    rows.push(row(205, ALPHA, -1500, 10, Some(5), Some("success")));
+    // 走っている run。
+    rows.push(row(206, ALPHA, -300, 5, None, None));
+    // job を聞いていない run（待ちを描かない）。
+    let mut unknown = row(207, ALPHA, -900, 200, Some(60), Some("success"));
+    unknown.jobs_known = false;
+    unknown.wait_seconds = None;
+    rows.push(unknown);
+    // 短い run（点）。
+    rows.push(row(208, ALPHA, -600, 1, Some(2), Some("success")));
+    for k in 0..3 {
+        rows.push(row(
+            300 + k,
+            BETA,
+            -4 * 3600 + 600 * k,
+            3,
+            Some(40),
+            Some("success"),
+        ));
+    }
+    rows.sort_by_key(|r| r.queued_at);
+    rows
+}
+
+fn answer(window: Window, rows: Vec<RunRow>) -> Vec<u8> {
+    serde_json::to_vec(&TimelinesAnswer {
+        from: at(window.from),
+        to: at(window.to),
+        runs: rows,
+        truncated: false,
+    })
+    .unwrap()
+}
+
+/// 起こして、初めに求めた物に答えた画面。
+fn loaded(hash: &str) -> App {
+    let mut app = App::starting(hash, NOW as f64 * 1000.0, JST);
+    for request in app.requests() {
+        if let Request::Timelines { window, .. } = &request {
+            app.answered(&request, 200, &answer(*window, rows()));
+        }
+    }
+    app
+}
+
+fn harness(app: App, width: f32, height: f32) -> Harness<'static, App> {
+    let mut harness = Harness::builder()
+        .with_size(vec2(width, height))
+        .allow_missing_glyphs()
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+    harness.run();
+    harness
+}
+
+fn click(harness: &mut Harness<'_, App>, pos: Pos2) {
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.run();
+}
 
 #[test]
-fn 名と_作りかけの字を_ガラスの板の上に出す() {
-    let mut harness = Harness::builder()
-        .with_size(egui::vec2(800.0, 600.0))
-        .allow_missing_glyphs()
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::default());
-    harness.run();
-    let title = harness.query_by_label("stopwatch-view").unwrap().rect();
-    assert!(harness.query_by_label(WIP).is_some());
-    // 名と字は、光の段が下に描くガラスの板 1 枚の上に在る。
+fn 初めは_今に終わる_6_時間を読み_repo_と_8_日の帯も読む() {
+    let mut app = App::starting("", NOW as f64 * 1000.0 + 25_000.0, JST);
+    let requests = app.requests();
+    let six = Window {
+        from: NOW - 6 * 3600,
+        to: NOW,
+    };
+    assert_eq!(
+        requests,
+        vec![
+            Request::Repos,
+            Request::Timelines {
+                window: six,
+                repo: None
+            },
+            Request::Overview {
+                window: Window {
+                    from: NOW - 8 * 86_400,
+                    to: NOW
+                }
+            },
+        ]
+    );
+    assert_eq!(
+        requests[1].path(),
+        "/api/timelines?from=2026-12-17T01:00:00Z&to=2026-12-17T07:00:00Z"
+    );
+    // 読み終えるまで、同じ物は 2 度出さない。
+    assert!(app.requests().is_empty());
+    app.answered(&requests[1], 200, &answer(six, rows()));
+    assert!(app.requests().is_empty());
+    // 15 秒たったら、今に合わせて読み直す（同じ分なら、同じ期間）。
+    app.set_now(NOW as f64 * 1000.0 + 40_000.0);
+    assert_eq!(
+        app.requests(),
+        vec![Request::Timelines {
+            window: six,
+            repo: None
+        }]
+    );
+}
+
+#[test]
+fn 読めなければ訳を出し_15_秒は読み直さない() {
+    let mut app = App::starting("", NOW as f64 * 1000.0, JST);
+    let request = app.requests().remove(1);
+    app.answered(
+        &request,
+        503,
+        r#"{"message":"actions-stopwatch に届きません"}"#.as_bytes(),
+    );
+    assert_eq!(app.status().state, "error");
+    assert!(app.requests().is_empty());
+    let harness = harness(app, 1600.0, 960.0);
+    assert!(
+        harness
+            .query_by_label("読めません: actions-stopwatch に届きません")
+            .is_some()
+    );
+}
+
+#[test]
+fn 上の段と_4_つの数と_repo_の行と_時刻の字を出す() {
+    let harness = harness(loaded(""), 1600.0, 960.0);
+    for label in [
+        "stopwatch-view",
+        "帯",
+        "移り",
+        "2 repo ・ 12-17 10:00〜16:00（UTC+9）",
+        "この 6 時間の run",
+        // 窓に始まったのは 24 本。
+        "24",
+        "待ちの遅い 1 割（p90）",
+        "いちばん長い待ち",
+        "2分38秒",
+        "長い待ち 4 本 →",
+        "落ちた",
+        "1 本",
+        "alpha",
+        "21 本",
+        "beta",
+        "3 本",
+    ] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    // 時刻の字は、帯の上と下に 1 つずつ（1 時間ごと）。
+    assert_eq!(harness.query_all_by_label("13:00").count(), 2);
     let scene = harness.state().scene();
-    assert_eq!(scene.panels.len(), 1);
-    assert!(scene.panels[0].rect.contains_rect(title));
+    // 板は、見方の札 2・絞りの札 3・数の板 4・帯の板・8 日の帯。
+    assert_eq!(scene.panels.len(), 11);
+}
+
+#[test]
+fn 近い長い待ちの札は_1_つにまとめ_段に置けない_run_は_数で出す() {
+    let harness = harness(loaded(""), 1600.0, 960.0);
+    assert!(
+        harness
+            .query_by_label("! ×3 ・ いちばん長い 2分38秒")
+            .is_some()
+    );
+    assert!(harness.query_by_label("! 1分01秒").is_some());
+    assert!(harness.query_by_label("+2").is_some());
+    // 落ちた run には「×」。
+    assert_eq!(harness.query_all_by_label("×").count(), 1);
+    assert_eq!(harness.state().layout().drawn, 24 - 2);
+}
+
+#[test]
+fn 帯の形の決まり() {
+    let rows = rows();
+    let repos = vec![ALPHA.to_owned(), BETA.to_owned()];
+    let appearing = HashMap::new();
+    let mut input = Input {
+        rows: &rows,
+        repos: &repos,
+        window: Window {
+            from: NOW - 6 * 3600,
+            to: NOW,
+        },
+        now: NOW,
+        offset: 9 * 3600,
+        selected: None,
+        appearing: &appearing,
+        overview: None,
+        truncated: false,
+        loading: false,
+        failure: None,
+    };
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
+    let placed = layout(&input, screen);
+    let of = |kind: Kind| {
+        placed
+            .scene
+            .instances
+            .iter()
+            .filter(move |i| i.kind == kind as u8 as f32)
+    };
+    // 帯の太さは 11 点。2 秒の run も、太さより短くしない（丸い点）。
+    let dot = placed
+        .hits
+        .iter()
+        .find(|h| rows[h.row].id == 208)
+        .unwrap()
+        .rect
+        .shrink(2.0);
+    assert_eq!((dot.width(), dot.height()), (11.0, 11.0));
+    // 6 時間の窓では、帯の太さ（11 点）は 172 秒ほど。それより短い待ちは縞にせず、8 秒以上なら左に小さな印
+    // （幅 3 点。75・158・90・61・30・10 秒の 6 つ）。4 秒の待ちと、job を聞いていない run（200 秒）には付けない。
+    assert_eq!(of(Kind::Wait).count(), 0);
+    assert_eq!(of(Kind::Bar).filter(|i| i.rect[2] == 3.0).count(), 6);
+    // 30 秒以上の待ちは、行の地に淡い色（5 つ）。
+    assert_eq!(placed.scene.areas.len(), 5);
+    // 時の線は、帯より先（下）に描く。
+    let first_tube = placed
+        .scene
+        .instances
+        .iter()
+        .position(|i| i.kind == Kind::Bar as u8 as f32 && i.rect[3] == 11.0)
+        .unwrap();
+    let last_line = placed
+        .scene
+        .instances
+        .iter()
+        .rposition(|i| i.kind == Kind::Line as u8 as f32 && (i.alpha - 0.16).abs() < 1e-6)
+        .unwrap();
+    assert!(last_line < first_tube);
+    // 札の幅は、まとめの幅と同じ。
+    assert_eq!(BADGE_WIDTH, 64.0);
+
+    // 1 時間の窓では、太さは 29 秒ほど: 75・158・90 秒の待ちは縞（帯の前）。
+    input.window = Window {
+        from: NOW - 9000,
+        to: NOW - 5400,
+    };
+    let zoomed = layout(&input, screen);
+    let waits: Vec<usize> = zoomed
+        .scene
+        .instances
+        .iter()
+        .enumerate()
+        .filter(|(_, i)| i.kind == Kind::Wait as u8 as f32)
+        .map(|(k, _)| k)
+        .collect();
+    assert_eq!(waits.len(), 3);
+    // 縞は、その run の管のすぐ後（上）に描く。
+    for k in waits {
+        assert_eq!(
+            zoomed.scene.instances[k - 1].rect[1],
+            zoomed.scene.instances[k].rect[1]
+        );
+    }
+}
+
+#[test]
+fn run_を押すと選び_url_の_hash_に_run_を書く() {
+    let mut harness = harness(loaded(""), 1600.0, 960.0);
+    let (probe, id) = harness.state().layout().probe.unwrap();
+    click(&mut harness, probe);
+    assert_eq!(harness.state().selected(), Some(id));
+    assert_eq!(harness.state().hash(), format!("#view=timeline&run={id}"));
+    assert_eq!(harness.state().status().selected, id.to_string());
+    // 選んだ run には輪。
+    assert!(
+        harness
+            .state()
+            .scene()
+            .instances
+            .iter()
+            .any(|i| i.kind == Kind::Ring as u8 as f32 && i.alpha == 0.9 && i.rect[3] < 20.0)
+    );
+}
+
+#[test]
+fn 長い待ちの板を押すと_順に窓を寄せる() {
+    let mut harness = harness(loaded(""), 1600.0, 960.0);
+    let card = harness.state().layout().long_card.center();
+    click(&mut harness, card);
+    // 初めの長い待ち（2 時間前）を真ん中に寄せる。ただし、未来へは窓の 1 割（36 分）まで。
+    let first = harness.state().window();
+    assert_eq!(first.seconds(), 6 * 3600);
+    assert_eq!(first.to, NOW + 2160);
+    assert_eq!(harness.state().selected(), Some(200));
+    // 窓を動かしたので、URL に窓を書く。
+    assert_eq!(
+        harness.state().hash(),
+        "#view=timeline&from=2026-12-17T01:36:00Z&to=2026-12-17T07:36:00Z&run=200"
+    );
+    click(&mut harness, card);
+    assert_eq!(harness.state().selected(), Some(201));
+}
+
+#[test]
+fn url_の_hash_から窓と_repo_と_run_を読む() {
+    let app = App::starting(
+        "#view=timeline&repo=example/beta&from=2026-12-16T17:00:00Z&to=2026-12-16T19:00:00Z&run=301",
+        NOW as f64 * 1000.0,
+        JST,
+    );
+    assert_eq!(app.window().seconds(), 2 * 3600);
+    assert_eq!(app.selected(), Some(301));
+    assert_eq!(
+        app.hash(),
+        "#view=timeline&repo=example/beta&from=2026-12-16T17:00:00Z&to=2026-12-16T19:00:00Z&run=301"
+    );
+    // 形の違う repo は読まない。8 日より長い窓は、8 日に縮める。
+    let app = App::starting(
+        "#repo=a b&from=2026-12-01T00:00:00Z&to=2026-12-17T00:00:00Z",
+        NOW as f64 * 1000.0,
+        JST,
+    );
+    assert_eq!(app.window().seconds(), 8 * 86_400);
+    assert!(!app.hash().contains("repo="));
+}
+
+#[test]
+fn 狭い画面では_数の板を低くし_名の列を狭める() {
+    let wide = harness(loaded(""), 1600.0, 960.0);
+    let narrow = harness(loaded(""), 1280.0, 800.0);
+    let name_x = |h: &Harness<'_, App>| h.query_by_label("alpha").unwrap().rect().min.x;
+    assert_eq!(name_x(&wide), name_x(&narrow));
+    let lanes = |h: &Harness<'_, App>| h.state().layout().lanes.min.x;
+    assert_eq!(lanes(&wide) - lanes(&narrow), 30.0);
+    let card = |h: &Harness<'_, App>| h.state().layout().long_card.height();
+    assert_eq!((card(&wide), card(&narrow)), (74.0, 64.0));
+}
+
+#[test]
+fn 新しい_run_は_出てくる間だけ動き_動きを減らす設定では_すぐに出す() {
+    for reduced in [false, true] {
+        let mut app = loaded("");
+        app.set_reduced_motion(reduced);
+        // 15 秒後に読み直すと、新しい run が 1 本増えている。
+        app.set_now((NOW + 15) as f64 * 1000.0);
+        let request = app.requests().remove(0);
+        let mut more = rows();
+        more.push(row(900, ALPHA, 10, 1, Some(3), Some("success")));
+        app.answered(
+            &request,
+            200,
+            &answer(
+                Window {
+                    from: NOW - 6 * 3600,
+                    to: NOW,
+                },
+                more,
+            ),
+        );
+        assert_eq!(app.animating(), !reduced);
+        app.set_now((NOW + 15) as f64 * 1000.0 + 500.0);
+        assert!(!app.animating());
+    }
 }
