@@ -2,8 +2,9 @@
 //! （[`Text`]）と、当たりの四角（[`Hit`]）を作る純な関数（[`layout`]）。egui の `Context` を使わないので、native の試験が
 //! そのまま呼べる。決まりの数（段・目盛り・待ちの札・窓の数）は芯（[`stopwatch_view_core::timeline`]）に在る。
 //!
-//! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（帯／移り。押して替える）・期間の字・絞りの札（repo の札は、
-//!   絞った repo と「すべて」（押すと外す）を出す。ほかは今は飾り）。
+//! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（帯／移り。押して替える）・期間の字・絞りの札（repo・workflow・
+//!   結果。押すと一覧を開く。絞っていれば、その値と「すべて」（押すと外す））・右の端に言葉の札（日本語 / English）。
+//! - 字はみな、言葉（[`Input::lang`]）の file から引く（[`crate::i18n`]）。
 //! - 4 つの数の板: 窓の run の数・待ちの遅い 1 割（p90）・いちばん長い待ち（と、長い待ちの本数。押すと順に窓を寄せる）・落ちた数。
 //! - 帯の板: repo ごとに 1 行。左に名と本数、右に段を重ねた帯。上と下に時刻の字、板の上・帯の下に時の線。
 //!   移りの答え（[`Input::lines`]）が在れば、行の右の端に、その repo の日ごとの run の秒の中ほどの小さな線と「→」（押すと、
@@ -17,11 +18,13 @@ use egui::{Align2, Color32, Pos2, Rect, pos2, vec2};
 use stopwatch_view_core::api::RunRow;
 use stopwatch_view_core::timeline::{
     BADGE_SECONDS, CAP_SECONDS, MAX_LANES, Summary, Times, WASH_SECONDS, Window, clusters,
-    duration_text, estimate_width, lanes, local, marks, merge_badges, summarize, ticks, times,
+    estimate_width, lanes, local, marks, merge_badges, summarize, ticks, times,
 };
 use stopwatch_view_core::trends::failed;
 
 use crate::View;
+use crate::filter::{Chip, Outcome, short};
+use crate::i18n::Lang;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
 
@@ -99,8 +102,10 @@ pub struct Input<'a> {
     pub stale_since: Option<i64>,
     /// 右に空ける幅（点。run の板を横に置く時）。上の段は空けない。
     pub reserve: f32,
-    /// 絞った repo（上の段の札に出す）。
-    pub repo: Option<&'a str>,
+    /// 絞り（上の段の札に出す。行はもう絞ってある）。
+    pub chips: Chips<'a>,
+    /// 字の言葉。
+    pub lang: Lang,
     /// repo ごとの、日（期間の日の順）の run の秒の中ほど（その日に試みが無ければ無い）。空なら、行の右の端の線を描かない。
     pub lines: &'a HashMap<String, Vec<Option<i64>>>,
 }
@@ -174,28 +179,57 @@ impl Layout {
 pub struct Bar {
     /// 見方の札（帯・移り）。
     pub tabs: [Rect; 2],
-    /// repo の札（repo を絞っている時だけ。押すと外す）。
-    pub all: Option<Rect>,
+    /// 絞りの札（[`Chip::ALL`] の順。押すと一覧を開く）と、絞っている札の「すべて」（押すと絞りを外す）。
+    pub chips: [Rect; 3],
+    pub clear: [Option<Rect>; 3],
+    /// 言葉の札（押すと、もう一方の言葉へ）。
+    pub lang: Rect,
 }
 
 impl Default for Bar {
     fn default() -> Self {
         Self {
             tabs: [Rect::NOTHING; 2],
-            all: None,
+            chips: [Rect::NOTHING; 3],
+            clear: [None; 3],
+            lang: Rect::NOTHING,
         }
     }
 }
 
-/// 上の段: 名・見方の札（`view` の札に下線）・期間の字（`period`）・絞りの札（右から、結果・workflow・repo）。
-/// repo の札は、`repo` を絞っていれば、その名と「すべて」（押すと外す）を出す。
+/// 上の段の絞りの札に出す物。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Chips<'a> {
+    pub repo: Option<&'a str>,
+    /// workflow の file の path。
+    pub workflow: Option<&'a str>,
+    pub result: Option<Outcome>,
+}
+
+impl Chips<'_> {
+    /// 札の値の字（絞っていなければ無い）。
+    fn value(&self, chip: Chip, lang: Lang) -> Option<String> {
+        match chip {
+            Chip::Repo => self.repo.map(|r| short(r).to_owned()),
+            Chip::Workflow => self.workflow.map(|w| short(w).to_owned()),
+            Chip::Result => self.result.map(|o| lang.t(o.label())),
+        }
+    }
+}
+
+/// 言葉の札の字（言葉の名は、どちらの言葉の時も、その言葉で書く）。
+const LANG_NAMES: [(Lang, &str); 2] = [(Lang::Ja, "日本語"), (Lang::En, "English")];
+
+/// 上の段: 名・見方の札（`view` の札に下線）・期間の字（`period`）・絞りの札（左から repo・workflow・結果）・言葉の札。
+/// 絞っている札は、その値と「すべて」（押すと外す）を出す。移りの画面では、結果の札を淡くする（移りは結果で絞らない）。
 pub(crate) fn top_bar(
     scene: &mut Scene,
     texts: &mut Vec<Text>,
     screen: Rect,
     view: View,
     period: String,
-    repo: Option<&str>,
+    chips: Chips<'_>,
+    lang: Lang,
 ) -> Bar {
     let o = screen.min;
     let at = |x: f32, y: f32| pos2(o.x + x, o.y + y);
@@ -207,9 +241,12 @@ pub(crate) fn top_bar(
         20.0,
         theme::FG,
     ));
-    for (k, (label, tab)) in [("帯", View::Timeline), ("移り", View::Trends)]
-        .into_iter()
-        .enumerate()
+    for (k, (label, tab)) in [
+        (lang.t("tab-timeline"), View::Timeline),
+        (lang.t("tab-trends"), View::Trends),
+    ]
+    .into_iter()
+    .enumerate()
     {
         let rect = Rect::from_min_size(at(230.0 + 86.0 * k as f32, 18.0), vec2(80.0, 34.0));
         scene.panels.push(Panel { rect, round: 17.0 });
@@ -237,48 +274,85 @@ pub(crate) fn top_bar(
         13.0,
         theme::MUTE,
     ));
-    let repo_chip = repo.map_or_else(
-        || "repo: すべて".to_owned(),
-        |r| format!("repo: {}", r.rsplit('/').next().unwrap_or(r)),
-    );
+    // 言葉の札（右の端）: 今の言葉を明るく。
     let mut cx = screen.width() - 28.0;
-    for (k, chip) in [
-        "結果: すべて".to_owned(),
-        "workflow: すべて".to_owned(),
-        repo_chip,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let filtered = k == 2 && repo.is_some();
-        let label_w = chip.chars().count() as f32 * 13.0;
-        let cw = label_w + 28.0 + if filtered { 56.0 } else { 0.0 };
+    let names: Vec<f32> = LANG_NAMES
+        .iter()
+        .map(|(_, n)| estimate_width(n, 12.0))
+        .collect();
+    let lang_w = names.iter().sum::<f32>() + 24.0 + 28.0 + 8.0;
+    cx -= lang_w;
+    bar.lang = Rect::from_min_size(at(cx, 20.0), vec2(lang_w - 8.0, 30.0));
+    scene.panels.push(Panel {
+        rect: bar.lang,
+        round: 15.0,
+    });
+    let y = bar.lang.center().y;
+    let mut x = bar.lang.min.x + 14.0;
+    for (k, (l, name)) in LANG_NAMES.iter().enumerate() {
+        if k > 0 {
+            texts.push(text(
+                pos2(x + 12.0, y),
+                Align2::CENTER_CENTER,
+                "/",
+                12.0,
+                theme::MUTE,
+            ));
+            x += 24.0;
+        }
+        let color = if *l == lang { theme::FG } else { theme::MUTE };
+        texts.push(text(pos2(x, y), Align2::LEFT_CENTER, *name, 12.0, color));
+        x += names[k];
+    }
+    cx -= 4.0;
+    // 絞りの札（右から、結果・workflow・repo）。
+    let all = lang.t("all");
+    let all_w = estimate_width(&all, 12.0) + 20.0;
+    for (k, chip) in Chip::ALL.into_iter().enumerate().rev() {
+        let value = chips.value(chip, lang);
+        let filtered = value.is_some();
+        let key = match chip {
+            Chip::Repo => "chip-repo",
+            Chip::Workflow => "chip-workflow",
+            Chip::Result => "chip-result",
+        };
+        let label = lang.f(
+            key,
+            &[("value", value.unwrap_or_else(|| all.clone()).into())],
+        );
+        let cw = estimate_width(&label, 12.0) + 28.0 + 8.0 + if filtered { all_w } else { 0.0 };
         cx -= cw;
         let rect = Rect::from_min_size(at(cx, 20.0), vec2(cw - 8.0, 30.0));
         scene.panels.push(Panel { rect, round: 15.0 });
+        bar.chips[k] = rect;
+        let faint = view == View::Trends && chip == Chip::Result;
+        let color = match (faint, filtered) {
+            (true, _) => theme::MUTE.gamma_multiply(0.5),
+            (false, true) => theme::FG,
+            (false, false) => theme::MUTE,
+        };
+        texts.push(text(
+            pos2(rect.min.x + 14.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            12.0,
+            color,
+        ));
         if filtered {
-            texts.push(text(
-                pos2(rect.min.x + 14.0, rect.center().y),
-                Align2::LEFT_CENTER,
-                chip,
-                12.0,
-                theme::FG,
-            ));
             texts.push(text(
                 pos2(rect.max.x - 14.0, rect.center().y),
                 Align2::RIGHT_CENTER,
-                "すべて",
+                all.clone(),
                 12.0,
-                theme::ACCENT,
+                if faint {
+                    theme::ACCENT.gamma_multiply(0.5)
+                } else {
+                    theme::ACCENT
+                },
             ));
-            bar.all = Some(rect);
-        } else {
-            texts.push(text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                chip,
-                12.0,
-                theme::MUTE,
+            bar.clear[k] = Some(Rect::from_min_max(
+                pos2(rect.max.x - all_w - 4.0, rect.min.y),
+                rect.max,
             ));
         }
         cx -= 4.0;
@@ -309,19 +383,19 @@ pub(crate) fn text(
     }
 }
 
-/// 窓の長さの字（`6 時間`・`45 分`・`2 日`・`1 時間 30 分`）。
-pub fn span_text(seconds: i64) -> String {
+/// 窓の長さの字（`6 時間`・`45 分`・`2 日`・`1 時間 30 分`、`6 hours`・`45 minutes`・`2 days`・`1 h 30 min`）。
+pub fn span_text(seconds: i64, lang: Lang) -> String {
     let m = (seconds + 30) / 60;
     match (m / 1440, m % 1440 / 60, m % 60) {
-        (d, 0, 0) if d > 0 => format!("{d} 日"),
-        (0, h, 0) if h > 0 => format!("{h} 時間"),
-        (0, 0, m) => format!("{m} 分"),
+        (d, 0, 0) if d > 0 => lang.f("span-days", &[("d", d.into())]),
+        (0, h, 0) if h > 0 => lang.f("span-hours", &[("h", h.into())]),
+        (0, 0, m) => lang.f("span-minutes", &[("m", m.into())]),
         (d, h, m) => {
             let h = d * 24 + h;
             if m == 0 {
-                format!("{h} 時間")
+                lang.f("span-hours", &[("h", h.into())])
             } else {
-                format!("{h} 時間 {m} 分")
+                lang.f("span-hours-minutes", &[("h", h.into()), ("m", m.into())])
             }
         }
     }
@@ -349,38 +423,47 @@ pub fn offset_text(offset: i64) -> String {
     }
 }
 
-/// 結果の字。
-pub fn result_text(row: &RunRow) -> &'static str {
+/// 結果の字の名（`locales/*/main.ftl`）。
+pub fn result_key(row: &RunRow) -> &'static str {
     match (row.conclusion.as_deref(), row.status.as_str()) {
-        (Some("success"), _) => "成功",
-        (Some("failure"), _) => "失敗",
-        (Some("timed_out"), _) => "時間切れ",
-        (Some("startup_failure"), _) => "起こせず",
-        (Some("cancelled"), _) => "取り消し",
-        (Some("skipped"), _) => "飛ばした",
-        (Some(_), _) => "終わった",
-        (None, "queued" | "waiting" | "pending" | "requested") => "待っている",
-        (None, _) => "走っている",
+        (Some("success"), _) => "result-success",
+        (Some("failure"), _) => "result-failure",
+        (Some("timed_out"), _) => "result-timed-out",
+        (Some("startup_failure"), _) => "result-startup-failure",
+        (Some("cancelled"), _) => "result-cancelled",
+        (Some("skipped"), _) => "result-skipped",
+        (Some(_), _) => "result-finished",
+        (None, "queued" | "waiting" | "pending" | "requested") => "result-queued",
+        (None, _) => "result-running",
     }
 }
 
+/// 結果の字。
+pub fn result_text(row: &RunRow, lang: Lang) -> String {
+    lang.t(result_key(row))
+}
+
 /// 読み直せていない時の字（`読めていない（最後に読めたのは 15:42）`。その地の時刻）。
-pub fn stale_text(at: i64, offset: i64) -> String {
+pub fn stale_text(at: i64, offset: i64, lang: Lang) -> String {
     let time = local(at, offset).map_or_else(String::new, |(_, _, h, m)| format!("{h:02}:{m:02}"));
-    format!("読めていない（最後に読めたのは {time}）")
+    lang.f("stale", &[("time", time.into())])
 }
 
 /// 長い待ちの札の幅（点）: 字の幅の見積もりと、前後の余白。
-pub fn badge_width(count: usize, longest: i64) -> f32 {
-    estimate_width(&badge_text(count, longest), BADGE_SIZE) + BADGE_PAD
+pub fn badge_width(count: usize, longest: i64, lang: Lang) -> f32 {
+    estimate_width(&badge_text(count, longest, lang), BADGE_SIZE) + BADGE_PAD
 }
 
 /// 長い待ちの札の字（`! 2分38秒`・`! ×3 ・ いちばん長い 2分38秒`）。
-pub fn badge_text(count: usize, longest: i64) -> String {
+pub fn badge_text(count: usize, longest: i64, lang: Lang) -> String {
+    let longest = lang.duration(longest);
     if count == 1 {
-        format!("! {}", duration_text(longest))
+        lang.f("badge-one", &[("longest", longest.into())])
     } else {
-        format!("! ×{count} ・ いちばん長い {}", duration_text(longest))
+        lang.f(
+            "badge-many",
+            &[("n", count.into()), ("longest", longest.into())],
+        )
     }
 }
 
@@ -403,13 +486,18 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     } else {
         local_to
     };
-    let mut period = format!(
-        "{} repo ・ {local_from}〜{to_text}（{}）",
-        input.repos.len(),
-        offset_text(input.offset)
+    let lang = input.lang;
+    let mut period = lang.f(
+        "timeline-period",
+        &[
+            ("repos", input.repos.len().into()),
+            ("from", local_from.into()),
+            ("to", to_text.into()),
+            ("offset", offset_text(input.offset).into()),
+        ],
     );
     if input.truncated {
-        period.push_str(" ・ 行の上限で切った（終わりの側が欠けている）");
+        period = lang.f("with-truncated", &[("text", period.into())]);
     }
     out.bar = top_bar(
         &mut out.scene,
@@ -417,13 +505,14 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         screen,
         View::Timeline,
         period,
-        input.repo,
+        input.chips,
+        lang,
     );
     if let Some(at_seconds) = input.stale_since {
         out.texts.push(text(
             at(420.0, 58.0),
             Align2::LEFT_CENTER,
-            stale_text(at_seconds, input.offset),
+            stale_text(at_seconds, input.offset, lang),
             11.0,
             theme::AMBER,
         ));
@@ -434,26 +523,21 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     let card_h = if laptop { 64.0 } else { 74.0 };
     let value_size = if laptop { 22.0 } else { 26.0 };
     let s = &out.summary;
-    let wait_text = |v: Option<i64>| v.map_or_else(|| "—".to_owned(), duration_text);
+    let wait_text = |v: Option<i64>| v.map_or_else(|| "—".to_owned(), |d| lang.duration(d));
     let cards = [
         (
-            format!("この {}の run", span_text(window.seconds())),
+            lang.f(
+                "kpi-runs",
+                &[("span", span_text(window.seconds(), lang).into())],
+            ),
             s.runs.to_string(),
             theme::FG,
         ),
+        (lang.t("kpi-p90-wait"), wait_text(s.p90_wait), theme::AMBER),
+        (lang.t("kpi-max-wait"), wait_text(s.max_wait), theme::AMBER),
         (
-            "待ちの遅い 1 割（p90）".to_owned(),
-            wait_text(s.p90_wait),
-            theme::AMBER,
-        ),
-        (
-            "いちばん長い待ち".to_owned(),
-            wait_text(s.max_wait),
-            theme::AMBER,
-        ),
-        (
-            "落ちた".to_owned(),
-            format!("{} 本", s.failures),
+            lang.t("kpi-failures"),
+            lang.f("runs-count", &[("n", s.failures.into())]),
             theme::RED,
         ),
     ];
@@ -482,9 +566,9 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
             out.long_card = rect;
             let n = s.long_waits.len();
             let note = if n == 0 {
-                "長い待ち（1 分以上）は無い".to_owned()
+                lang.t("long-waits-none")
             } else {
-                format!("長い待ち {n} 本 →")
+                lang.f("long-waits", &[("n", n.into())])
             };
             let color = if n == 0 { theme::MUTE } else { theme::AMBER };
             out.texts.push(text(
@@ -631,7 +715,7 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         out.texts.push(text(
             pos2(panel.min.x + 22.0, ry + lh / 2.0 + 10.0),
             Align2::LEFT_CENTER,
-            format!("{} 本", members.len()),
+            lang.f("runs-count", &[("n", members.len().into())]),
             10.0,
             theme::MUTE,
         ));
@@ -814,14 +898,14 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
             ));
         }
         // 1 分以上の待ちは「!」と長さの札（まとめた札の右の端より左に始まる札は、1 つにまとめる）。
-        for badge in merge_badges(&badges, badge_width) {
+        for badge in merge_badges(&badges, |count, longest| badge_width(count, longest, lang)) {
             let x = badge.x.clamp(lx, right - 40.0);
             out.texts.push(Text {
                 back: Some(BADGE_BACK),
                 ..text(
                     pos2(x, badge_y[badge.index] - 1.0),
                     Align2::LEFT_BOTTOM,
-                    badge_text(badge.count, badge.longest),
+                    badge_text(badge.count, badge.longest, lang),
                     BADGE_SIZE,
                     theme::AMBER,
                 )
@@ -842,9 +926,9 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     }
     if input.repos.is_empty() || visible.is_empty() {
         let (message, color) = match (input.failure, input.loading) {
-            (Some(why), _) => (format!("読めません: {why}"), theme::RED),
-            (None, true) => ("読んでいます…".to_owned(), theme::MUTE),
-            (None, false) => ("この窓に run はありません".to_owned(), theme::MUTE),
+            (Some(why), _) => (lang.f("failed", &[("why", why.into())]), theme::RED),
+            (None, true) => (lang.t("loading"), theme::MUTE),
+            (None, false) => (lang.t("no-runs-window"), theme::MUTE),
         };
         out.texts.push(text(
             out.lanes.center(),
@@ -871,7 +955,7 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     out.texts.push(text(
         strip.min + vec2(20.0, 15.0),
         Align2::LEFT_CENTER,
-        "8 日（掴んで時の窓を動かす）",
+        lang.t("overview-label"),
         11.0,
         theme::MUTE,
     ));

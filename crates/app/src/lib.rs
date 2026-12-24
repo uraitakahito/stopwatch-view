@@ -14,11 +14,17 @@
 //! - [`light`] は、見た目「ガラスと光」の、GPU で描く段の並び（GPU で動かすのは wasm の時だけ）。
 //! - [`bench`] は、描く速さを測る入口（URL の `#bench=<数>`）の、作り物の画面と、枚の時刻の数え。
 //! - [`theme`] は、色と、egui の見た目の決まり。
+//! - [`filter`] は、絞り（repo・workflow・結果）の決まり。[`hash`] は、URL の `#` を読む・書く純な関数。
+//! - [`i18n`] は、字の言葉（日本語と英語。`locales/*/main.ftl`）。
 //! - `web`（wasm の時だけ）: ブラウザの入口。JavaScript（`boot.js`）が呼ぶ `WebHandle`。
 //!
 //! 動きは、新しい run が出てくる時の 0.4 秒だけ（濃さ 0・0.35・0.75・1 と、輪）。動きを減らす設定
-//! （`prefers-reduced-motion`）では、それも無い。ほかの間は止まっていて、描き直し続けない（移りの画面には動きが無い）。
+//! （`prefers-reduced-motion`）では、それも無く、egui の部品の動き（`animation_time`・送りの動き）も 0 にする。ほかの間は
+//! 止まっていて、描き直し続けない（移りの画面には動きが無い）。
 pub mod bench;
+pub mod filter;
+pub mod hash;
+pub mod i18n;
 // GPU で動かす所（light/run.rs）は wasm の時だけ在り、native では段の表を試験だけが読む。
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 pub mod light;
@@ -38,13 +44,15 @@ use stopwatch_view_core::api::{
 };
 use stopwatch_view_core::run::outdated;
 use stopwatch_view_core::timeline::{
-    DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, duration_text, next_long_wait,
-    parse_rfc3339, rfc3339, times,
+    DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, next_long_wait, rfc3339, times,
 };
 use stopwatch_view_core::trends::{day_bounds, local_days, repo_days};
 
+use filter::{Chip, Filters, Outcome, counts, short};
+use hash::Params;
+use i18n::Lang;
 pub use scene::Scene;
-use timeline::{Bar, Input, Layout, Text, layout, result_text};
+use timeline::{Bar, Chips, Input, Layout, Text, layout, result_text};
 
 /// 開いている間、`/api/timelines` を読み直す間（ミリ秒）。隠れた tab では読まない（ブラウザが描くのを止める）。
 pub const POLL_MS: f64 = 15_000.0;
@@ -58,6 +66,9 @@ pub const TRENDS_MS: f64 = 300_000.0;
 
 /// 移りの画面で、札の段を 1 段送るホイールの量（点）。
 const ROW_SCROLL: f32 = 60.0;
+
+/// 絞りの一覧の高さの上限（点。入りきらない選びは、一覧の中で送る）。
+const MENU_HEIGHT: f32 = 420.0;
 
 /// 新しい run が出てくる長さ（ミリ秒）。
 pub const APPEAR_MS: f64 = 400.0;
@@ -76,7 +87,7 @@ pub enum View {
 }
 
 impl View {
-    /// URL の `#` の `view=` の字。
+    /// URL の `#` の `view=` の字（`data-view` も）。
     pub fn name(self) -> &'static str {
         match self {
             Self::Timeline => "timeline",
@@ -162,6 +173,48 @@ pub struct Status {
     pub line_repo: String,
     /// もう一方の見方の札の点（`x,y`）。
     pub tab_probe: String,
+    /// 字の言葉（`ja`・`en`）。
+    pub lang: &'static str,
+    /// 帯の画面の、窓に始まった run の数（数の板の初めの値。絞りに合う物。移りの画面では 0）。
+    pub runs: usize,
+    /// workflow の絞りの札の点（`x,y`。押すと一覧を開く）と、開いている一覧（`repo`・`workflow`・`result`。閉じていれば空）。
+    pub chip_probe: String,
+    pub menu: &'static str,
+}
+
+/// 読めなかった訳（画面に出す時に、言葉の字にする）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// 答えの形が違う。
+    Shape,
+    /// server に届かない。
+    Unreachable,
+    /// server が返した誤りの `message`（server の字のまま）。
+    Message(String),
+    /// server が 200 でない状態を、`message` なしで返した。
+    Status(u16),
+}
+
+impl Failure {
+    /// 画面に出す字。
+    pub fn text(&self, lang: Lang) -> String {
+        match self {
+            Self::Shape => lang.t("error-shape"),
+            Self::Unreachable => lang.t("error-unreachable"),
+            Self::Message(m) => m.clone(),
+            Self::Status(s) => lang.f("error-status", &[("status", (*s).into())]),
+        }
+    }
+}
+
+/// 絞りの一覧の選び 1 つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Choice {
+    /// 選ぶと絞る値（repo の名・workflow の file の path・結果の `result=` の字）。無ければ「すべて」（絞りを外す）。
+    pub value: Option<String>,
+    pub label: String,
+    /// 数（帯の画面では、窓に始まった run のうち、ほかの絞りに合う物。移りの画面では、8 日の試みの数）。
+    pub count: Option<usize>,
 }
 
 /// 読んだ run（id ごとに、memory に控える）。
@@ -169,7 +222,7 @@ pub struct Status {
 struct RunEntry {
     answer: Option<RunAnswer>,
     /// 答えが無い時の、読めなかった訳。
-    failure: Option<String>,
+    failure: Option<Failure>,
     asking: bool,
     /// 最後に答えを受けた時刻（読めなかった時も。ミリ秒）。
     at: f64,
@@ -199,15 +252,26 @@ pub struct App {
     /// 窓が今に付いて動くか（窓を動かすと外れる）。
     live: bool,
     repo: Option<String>,
+    /// 画面が行から絞る物（workflow と結果）。
+    filters: Filters,
     selected: Option<i64>,
+    /// ブラウザの言葉と、URL の `#` か言葉の札で選んだ言葉（選んでいれば、`#` に `lang=` を書く）。
+    browser_lang: Lang,
+    chosen_lang: Option<Lang>,
+    /// 開いている絞りの一覧。
+    menu: Option<Chip>,
     /// 今（UNIX の時刻。ミリ秒）。
     now_ms: f64,
     /// その地の時刻の、UTC から東への秒。
     offset: i64,
     reduced_motion: bool,
+    /// egui の部品の動きを、どちらの設定に合わせたか（まだ合わせていなければ無い）。
+    styled_motion: Option<bool>,
     /// `/api/repos` の repo の名。
     listed: Vec<String>,
     answer: Option<TimelinesAnswer>,
+    /// 窓の答えの行のうち、workflow と結果の絞りに合う物（帯・数の板・重ねた中身は、これを使う）。
+    shown: Vec<RunRow>,
     /// 8 日の帯の期間と、試みの始まり。
     overview: Option<(Window, Vec<u32>)>,
     /// 出てきている run と、出始めた時刻（ミリ秒）。
@@ -219,7 +283,7 @@ pub struct App {
     asking_live: bool,
     /// 窓の答えを、今に付いて動く窓で、窓を動かさずに読んだか。
     loaded_live: bool,
-    failure: Option<String>,
+    failure: Option<Failure>,
     /// 読んでいる窓・読み終えた窓と、その時刻（ミリ秒）・次に読んでよい時刻（読めなかった時に待つ）。
     asking: Option<Window>,
     loaded: Option<Window>,
@@ -245,7 +309,7 @@ pub struct App {
     open: Option<String>,
     /// 移りの答え・読めなかった訳・読んでいるか・最後に読めた時刻・次に読んでよい時刻（読めなかった時に待つ）。
     trends: Option<TrendsAnswer>,
-    trends_failure: Option<String>,
+    trends_failure: Option<Failure>,
     trends_asking: bool,
     trends_at: Option<f64>,
     trends_retry_at: f64,
@@ -266,57 +330,29 @@ impl Default for App {
     }
 }
 
-/// URL の `#` の引数（`view=timeline&repo=&from=&to=&run=`）。
-fn params(hash: &str) -> HashMap<&str, &str> {
-    hash.trim_start_matches('#')
-        .split('&')
-        .filter_map(|p| p.split_once('='))
-        .collect()
-}
-
-/// repo の名の形（`<owner>/<name>`。英数字と `.`・`_`・`-`）。
-fn repo_name(text: &str) -> bool {
-    let ok = |s: &str| {
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
-    };
-    text.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
-}
-
 impl App {
-    /// URL の `#`（`hash`）・今（UNIX の時刻。ミリ秒）・その地の時刻の、UTC から東への分で起こす。
-    /// `view=trends` なら移りの画面、ほかは帯の画面。
-    /// `from` と `to` が読めればその窓（1 分〜8 日に収める）、無ければ今に終わる 6 時間（今に付いて動く）。
+    /// URL の `#`（`hash`。[`hash::parse`]）・今（UNIX の時刻。ミリ秒）・その地の時刻の、UTC から東への分で起こす。
+    /// `view=trends` なら移りの画面、ほかは帯の画面。`from` と `to` が読めればその窓（1 分〜8 日に収める）、無ければ今に
+    /// 終わる 6 時間（今に付いて動く）。言葉は `lang=`、無ければブラウザの言葉（[`App::set_browser_lang`]。既定は日本語）。
     pub fn starting(hash: &str, now_ms: f64, offset_minutes: i32) -> Self {
-        let p = params(hash);
         let now = (now_ms / 1000.0).floor() as i64;
-        let given = match (
-            p.get("from").and_then(|t| parse_rfc3339(t)),
-            p.get("to").and_then(|t| parse_rfc3339(t)),
-        ) {
-            // 長さを 1 分〜8 日に収める（終わりは動かさない）。
-            (Some(from), Some(to)) if from < to => Some(Window { from, to }.zoom(1.0, 1.0)),
-            _ => None,
-        };
-        Self {
-            view: if p.get("view") == Some(&"trends") {
-                View::Trends
-            } else {
-                View::Timeline
-            },
-            window: given.unwrap_or_else(|| Window::latest(now, DEFAULT_WINDOW_SECONDS)),
-            live: given.is_none(),
-            repo: p
-                .get("repo")
-                .filter(|r| repo_name(r))
-                .map(|r| (*r).to_owned()),
-            selected: p.get("run").and_then(|r| r.parse().ok()),
+        let mut app = Self {
+            view: View::Timeline,
+            window: Window::latest(now, DEFAULT_WINDOW_SECONDS),
+            live: true,
+            repo: None,
+            filters: Filters::default(),
+            selected: None,
+            browser_lang: Lang::Ja,
+            chosen_lang: None,
+            menu: None,
             now_ms,
             offset: i64::from(offset_minutes) * 60,
             reduced_motion: false,
+            styled_motion: None,
             listed: Vec::new(),
             answer: None,
+            shown: Vec::new(),
             overview: None,
             born: HashMap::new(),
             newest: None,
@@ -351,7 +387,60 @@ impl App {
             panel: None,
             trends_layout: None,
             scene: Scene::default(),
+        };
+        app.apply_hash(hash);
+        app
+    }
+
+    /// URL の `#` に合わせる（開いた時と、戻る・進むなどで `#` が替わった時）。読めない値は無い物と見る。
+    pub fn apply_hash(&mut self, hash: &str) {
+        let p = hash::parse(hash);
+        self.set_view(p.view);
+        self.set_repo(p.repo);
+        self.set_filters(Filters {
+            workflow: p.workflow,
+            result: p.result,
+        });
+        match p.window {
+            // 長さを 1 分〜8 日に収める（終わりは動かさない）。
+            Some((from, to)) => {
+                let window = Window { from, to }.zoom(1.0, 1.0);
+                if self.live || window != self.window {
+                    self.window = window;
+                    self.live = false;
+                    self.loaded_live = false;
+                }
+            }
+            None if !self.live => {
+                self.window = Window::latest(self.now(), DEFAULT_WINDOW_SECONDS);
+                self.live = true;
+                self.loaded_live = false;
+            }
+            None => {}
         }
+        self.select(p.run);
+        self.chosen_lang = p.lang;
+        self.menu = None;
+    }
+
+    /// ブラウザの言葉（`#` に `lang=` が無い時の言葉）。
+    pub fn set_browser_lang(&mut self, lang: Lang) {
+        self.browser_lang = lang;
+    }
+
+    /// 今の言葉。
+    pub fn lang(&self) -> Lang {
+        self.chosen_lang.unwrap_or(self.browser_lang)
+    }
+
+    /// workflow と結果の絞り。
+    pub fn filters(&self) -> &Filters {
+        &self.filters
+    }
+
+    /// 開いている絞りの一覧。
+    pub fn menu(&self) -> Option<Chip> {
+        self.menu
     }
 
     /// 今の見方。
@@ -369,25 +458,61 @@ impl App {
         self.repo.as_deref()
     }
 
-    /// repo を絞る（無ければ外す）。替えたら、窓の答えを読み直し（その答えでは、新しい run を動かさない）、移りの画面の段を
-    /// 初めに戻す。
+    /// repo を絞る（無ければ外す）。替えたら、前の repo の窓の答えと、それから数えた物（絞った行・出てくる途中の run・
+    /// 新しい run の境・長い待ちの巡り・読めなかった訳）を捨てて読み直し（読む間は「読んでいます…」を出し、前の答えを
+    /// 数えない。読んだ答えでは、新しい run を動かさない）、移りの画面の段を初めに戻す。
     fn set_repo(&mut self, repo: Option<String>) {
         if repo == self.repo {
             return;
         }
         self.repo = repo;
+        self.answer = None;
+        self.shown.clear();
+        self.born.clear();
+        self.newest = None;
+        self.long_after = None;
+        self.failure = None;
         self.loaded = None;
         self.loaded_live = false;
         self.first_row = 0;
         self.scrolled = 0.0;
     }
 
-    /// 動きを減らす設定（`prefers-reduced-motion`）。立っていれば、新しい run も、すぐに出す。
+    /// workflow と結果で絞る。読み直さない（読んだ行から絞る）。替えたら、長い待ちの巡りと、移りの画面の段を初めに戻す。
+    pub fn set_filters(&mut self, filters: Filters) {
+        if filters == self.filters {
+            return;
+        }
+        self.filters = filters;
+        self.refilter();
+        self.long_after = None;
+        self.first_row = 0;
+        self.scrolled = 0.0;
+    }
+
+    /// 窓の答えの行を、workflow と結果で絞り直す。
+    fn refilter(&mut self) {
+        self.shown = self.answer.as_ref().map_or_else(Vec::new, |a| {
+            a.runs
+                .iter()
+                .filter(|r| self.filters.keeps(r))
+                .cloned()
+                .collect()
+        });
+    }
+
+    /// 動きを減らす設定（`prefers-reduced-motion`。開いている間に替わっても受ける）。立っていれば、新しい run も、すぐに出し
+    /// （出てくる途中の物も、すぐに出し切る）、egui の部品の動きも 0 にする（次に描く時）。
     pub fn set_reduced_motion(&mut self, on: bool) {
         self.reduced_motion = on;
         if on {
             self.born.clear();
         }
+    }
+
+    /// 動きを減らす設定か。
+    pub fn reduced_motion(&self) -> bool {
+        self.reduced_motion
     }
 
     /// 今（UNIX の時刻。ミリ秒）。
@@ -491,7 +616,9 @@ impl App {
             });
         }
         if let Some(id) = self.selected {
-            let rows: Vec<RunRow> = self.rows().iter().filter(|r| r.id == id).cloned().collect();
+            // 絞りに合わない試みも、同じ run の行として見る。
+            let all = self.answer.as_ref().map_or(&[][..], |a| a.runs.as_slice());
+            let rows: Vec<RunRow> = all.iter().filter(|r| r.id == id).cloned().collect();
             let entry = self.runs.entry(id).or_default();
             if entry.due(self.now_ms, &rows) {
                 entry.asking = true;
@@ -606,6 +733,7 @@ impl App {
         }
         self.newest = self.newest.max(latest);
         self.answer = Some(answer);
+        self.refilter();
     }
 
     /// 出てきている途中の run の数。
@@ -642,9 +770,10 @@ impl App {
             .iter()
             .map(|(k, at)| (*k, ((self.now_ms - at) / APPEAR_MS).clamp(0.0, 1.0) as f32))
             .collect();
-        let rows: &[RunRow] = self.answer.as_ref().map_or(&[], |a| &a.runs);
+        let lang = self.lang();
+        let failure = self.failure.as_ref().map(|f| f.text(lang));
         let input = Input {
-            rows,
+            rows: &self.shown,
             repos: &repos,
             window: self.window,
             now: self.now(),
@@ -657,17 +786,27 @@ impl App {
                 .map(|(w, counts)| (*w, counts.as_slice())),
             truncated: self.answer.as_ref().is_some_and(|a| a.truncated),
             loading: self.answer.is_none(),
-            failure: self.failure.as_deref().filter(|_| self.answer.is_none()),
+            failure: failure.as_deref().filter(|_| self.answer.is_none()),
             stale_since: self
                 .failure
                 .as_ref()
                 .filter(|_| self.answer.is_some())
                 .map(|_| (self.loaded_at / 1000.0).floor() as i64),
             reserve,
-            repo: self.repo.as_deref(),
+            chips: self.chips(),
+            lang,
             lines: &self.lines(),
         };
         layout(&input, screen)
+    }
+
+    /// 上の段の絞りの札に出す物。
+    fn chips(&self) -> Chips<'_> {
+        Chips {
+            repo: self.repo.as_deref(),
+            workflow: self.filters.workflow.as_deref(),
+            result: self.filters.result,
+        }
     }
 
     /// repo ごとの、移りの答えの日の並びの、run の秒の中ほど（帯の画面の行の線。移りの答えが無ければ空）。
@@ -691,12 +830,15 @@ impl App {
 
     /// 移りの画面を置く。
     fn place_trends(&self, screen: Rect) -> trends::Placed {
+        let lang = self.lang();
+        let failure = self.trends_failure.as_ref().map(|f| f.text(lang));
         let input = trends::Input {
             answer: self.trends.as_ref(),
-            repo: self.repo.as_deref(),
+            chips: self.chips(),
+            lang,
             expanded: self.expanded,
             first_row: self.first_row,
-            failure: self.trends_failure.as_deref(),
+            failure: failure.as_deref(),
         };
         trends::place(&input, screen)
     }
@@ -720,8 +862,10 @@ impl App {
         self.set_view(View::Timeline);
     }
 
-    /// 上の段の札: 見方の札で見方を替え、repo の札の「すべて」で絞りを外す。
+    /// 上の段の札: 見方の札で見方を替え、絞りの札で一覧を開き（もう 1 度押すと閉じる）、札の「すべて」で絞りを外し、言葉の札で
+    /// 言葉を替える。開いている一覧も、ここで出す（[`App::menu_ui`]）。
     fn bar_input(&mut self, ui: &mut egui::Ui, bar: &Bar) {
+        let lang = self.lang();
         for (k, view) in [View::Timeline, View::Trends].into_iter().enumerate() {
             let tab = ui
                 .interact(
@@ -732,27 +876,289 @@ impl App {
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if tab.clicked() {
                 self.set_view(view);
+                self.menu = None;
             }
         }
-        if let Some(rect) = bar.all {
-            let all = ui
-                .interact(rect, egui::Id::unique("repo-all"), egui::Sense::click())
+        for (k, chip) in Chip::ALL.into_iter().enumerate() {
+            // 移りの画面は結果で絞らないので、結果の札は一覧を開かない。
+            let inert = self.view == View::Trends && chip == Chip::Result;
+            let response = ui.interact(
+                bar.chips[k],
+                egui::Id::unique(("chip", k)),
+                egui::Sense::click(),
+            );
+            if inert {
+                response.on_hover_text(lang.t("result-timeline-only"));
+            } else if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("repo の絞りを外す");
-            if all.clicked() {
-                self.set_repo(None);
+                .clicked()
+            {
+                self.menu = if self.menu == Some(chip) {
+                    None
+                } else {
+                    Some(chip)
+                };
+            }
+            // 「すべて」は札の上に重ねて置くので、こちらが受ける。
+            if let Some(rect) = bar.clear[k] {
+                let clear = ui
+                    .interact(rect, egui::Id::unique(("clear", k)), egui::Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(lang.t("clear-filter"));
+                if clear.clicked() {
+                    self.pick(chip, None);
+                }
             }
         }
+        let toggle = ui
+            .interact(bar.lang, egui::Id::unique("lang"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if toggle.clicked() {
+            self.chosen_lang = Some(lang.other());
+        }
+        self.menu_ui(ui, bar);
+    }
+
+    /// 絞りの札の値を替え（`None` は「すべて」）、一覧を閉じる。repo は読み直し、workflow と結果は読んだ行から絞る。
+    fn pick(&mut self, chip: Chip, value: Option<String>) {
+        match chip {
+            Chip::Repo => self.set_repo(value),
+            Chip::Workflow => self.set_filters(Filters {
+                workflow: value,
+                ..self.filters.clone()
+            }),
+            Chip::Result => self.set_filters(Filters {
+                result: value.as_deref().and_then(Outcome::parse),
+                ..self.filters.clone()
+            }),
+        }
+        self.menu = None;
+    }
+
+    /// 開いている絞りの一覧（札の下の、egui が描く暗いガラスの板）: 選びを押すと絞り、Esc か一覧と札の外を押すと閉じる。
+    fn menu_ui(&mut self, ui: &mut egui::Ui, bar: &Bar) {
+        let Some(chip) = self.menu else {
+            return;
+        };
+        let k = Chip::ALL.iter().position(|c| *c == chip).unwrap_or(0);
+        let anchor = bar.chips[k];
+        let lang = self.lang();
+        let current = match chip {
+            Chip::Repo => self.repo.clone(),
+            Chip::Workflow => self.filters.workflow.clone(),
+            Chip::Result => self.filters.result.map(|o| o.code().to_owned()),
+        };
+        let choices = self.choices(chip);
+        let mut picked = None;
+        let area = egui::Area::new(egui::Id::unique(("filter-menu", chip.name())))
+            .order(egui::Order::Foreground)
+            .fixed_pos(anchor.left_bottom() + egui::vec2(0.0, 6.0))
+            .show(ui.ctx(), |ui| {
+                egui::Frame::new()
+                    .fill(theme::GLASS)
+                    .stroke(egui::Stroke::new(1.0, theme::EDGE))
+                    .corner_radius(12)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.set_min_width(anchor.width().max(180.0));
+                        egui::ScrollArea::vertical()
+                            .max_height(MENU_HEIGHT)
+                            .show(ui, |ui| {
+                                for c in &choices {
+                                    let text = match c.count {
+                                        Some(n) => lang.f(
+                                            "choice",
+                                            &[("label", c.label.as_str().into()), ("n", n.into())],
+                                        ),
+                                        None => c.label.clone(),
+                                    };
+                                    let on = c.value == current;
+                                    let color = if on { theme::FG } else { theme::MUTE };
+                                    let button = egui::Button::selectable(
+                                        on,
+                                        RichText::new(text).size(13.0).color(color),
+                                    );
+                                    if ui.add(button).clicked() {
+                                        picked = Some(c.value.clone());
+                                    }
+                                }
+                            });
+                    });
+            });
+        if let Some(value) = picked {
+            self.pick(chip, value);
+            return;
+        }
+        let escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let outside = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .interact_pos()
+                    .is_some_and(|p| !area.response.rect.contains(p) && !anchor.contains(p))
+        });
+        if escape || outside {
+            self.menu = None;
+        }
+    }
+
+    /// 絞りの一覧の選び: 初めに「すべて」、後ろに名の順（結果は決まった順）。数は、帯の画面では、窓に始まった run のうち、
+    /// ほかの絞りに合う物（repo を絞っている間は、ほかの repo の行を読んでいないので、repo の数を出さない）。移りの画面では、
+    /// 8 日の試みの数（repo と workflow の、ほかの絞りに合う物）。
+    pub fn choices(&self, chip: Chip) -> Vec<Choice> {
+        let lang = self.lang();
+        let mut out = vec![Choice {
+            value: None,
+            label: lang.t("all"),
+            count: None,
+        }];
+        let named = |names: BTreeSet<String>,
+                     label: &dyn Fn(&str) -> String,
+                     count: &dyn Fn(&str) -> Option<usize>| {
+            names
+                .into_iter()
+                .map(|n| Choice {
+                    label: label(&n),
+                    count: count(&n),
+                    value: Some(n),
+                })
+                .collect::<Vec<_>>()
+        };
+        match self.view {
+            View::Timeline => {
+                let now = self.now();
+                let all = self.answer.as_ref().map_or(&[][..], |a| a.runs.as_slice());
+                let started: Vec<&RunRow> = all
+                    .iter()
+                    .filter(|r| {
+                        let t = times(r, now).start;
+                        t >= self.window.from && t < self.window.to
+                    })
+                    .collect();
+                let workflow_ok = |r: &RunRow| {
+                    self.filters
+                        .workflow
+                        .as_ref()
+                        .is_none_or(|w| &r.workflow == w)
+                };
+                let result_ok = |r: &RunRow| {
+                    self.filters
+                        .result
+                        .is_none_or(|o| o.keeps(r.conclusion.as_deref()))
+                };
+                match chip {
+                    Chip::Repo => {
+                        let c = counts(
+                            started
+                                .iter()
+                                .filter(|r| workflow_ok(r) && result_ok(r))
+                                .map(|r| r.repo.as_str()),
+                        );
+                        let known = self.repo.is_none();
+                        out.extend(named(self.all_repos(), &|n| n.to_owned(), &|n| {
+                            known.then(|| c.get(n).copied().unwrap_or(0))
+                        }));
+                    }
+                    Chip::Workflow => {
+                        let c = counts(
+                            started
+                                .iter()
+                                .filter(|r| result_ok(r))
+                                .map(|r| r.workflow.as_str()),
+                        );
+                        let mut names: BTreeSet<String> =
+                            all.iter().map(|r| r.workflow.clone()).collect();
+                        names.extend(self.trend_workflows());
+                        out.extend(named(names, &|n| short(n).to_owned(), &|n| {
+                            Some(c.get(n).copied().unwrap_or(0))
+                        }));
+                    }
+                    Chip::Result => {
+                        let kept: Vec<&&RunRow> =
+                            started.iter().filter(|r| workflow_ok(r)).collect();
+                        out.extend(Outcome::ALL.into_iter().map(|o| {
+                            Choice {
+                                value: Some(o.code().to_owned()),
+                                label: lang.t(o.label()),
+                                count: Some(
+                                    kept.iter()
+                                        .filter(|r| o.keeps(r.conclusion.as_deref()))
+                                        .count(),
+                                ),
+                            }
+                        }));
+                    }
+                }
+            }
+            View::Trends => {
+                let days = self.trends.as_ref().map_or(&[][..], |a| a.days.as_slice());
+                let mut by: HashMap<&str, usize> = HashMap::new();
+                for d in days {
+                    let (key, ok) = match chip {
+                        Chip::Repo => (
+                            d.repo.as_str(),
+                            self.filters
+                                .workflow
+                                .as_ref()
+                                .is_none_or(|w| &d.workflow == w),
+                        ),
+                        _ => (
+                            d.workflow.as_str(),
+                            self.repo.as_ref().is_none_or(|r| &d.repo == r),
+                        ),
+                    };
+                    if ok {
+                        *by.entry(key).or_insert(0) += d.count as usize;
+                    }
+                }
+                let count = |n: &str| Some(by.get(n).copied().unwrap_or(0));
+                match chip {
+                    Chip::Repo => out.extend(named(self.all_repos(), &|n| n.to_owned(), &count)),
+                    Chip::Workflow => out.extend(named(
+                        self.trend_workflows(),
+                        &|n| short(n).to_owned(),
+                        &count,
+                    )),
+                    // 移りの画面は結果で絞らない（一覧は開かない）。
+                    Chip::Result => {}
+                }
+            }
+        }
+        out
+    }
+
+    /// 絞りの一覧に出す repo（`/api/repos` の物・窓の答えと移りの答えに在る物・絞った物）。
+    fn all_repos(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = self.listed.iter().cloned().collect();
+        if let Some(answer) = &self.answer {
+            names.extend(answer.runs.iter().map(|r| r.repo.clone()));
+        }
+        if let Some(trends) = &self.trends {
+            names.extend(trends.summaries.iter().map(|s| s.repo.clone()));
+        }
+        names.extend(self.repo.clone());
+        names
+    }
+
+    /// 移りの答えの workflow（repo を絞っていれば、その repo の物）と、絞った workflow。
+    fn trend_workflows(&self) -> BTreeSet<String> {
+        let mut names: BTreeSet<String> = self.trends.as_ref().map_or_else(BTreeSet::new, |t| {
+            t.summaries
+                .iter()
+                .filter(|s| self.repo.as_ref().is_none_or(|r| &s.repo == r))
+                .map(|s| s.workflow.clone())
+                .collect()
+        });
+        names.extend(self.filters.workflow.clone());
+        names
     }
 
     /// run の板を置く（選んだ run が無ければ無い）。
     fn place_panel(&self, screen: Rect) -> Option<run::Placed> {
         let id = self.selected?;
         let entry = self.runs.get(&id);
-        let content = match (
-            entry.and_then(|e| e.answer.as_ref()),
-            entry.and_then(|e| e.failure.as_deref()),
-        ) {
+        let lang = self.lang();
+        let why = entry.and_then(|e| e.failure.as_ref()).map(|f| f.text(lang));
+        let content = match (entry.and_then(|e| e.answer.as_ref()), why.as_deref()) {
             (Some(answer), _) => run::Content::Ready(answer),
             (None, Some(why)) => run::Content::Failed(why),
             (None, None) => run::Content::Loading,
@@ -764,6 +1170,7 @@ impl App {
             all_steps: self.all_steps,
             now: self.now(),
             offset: self.offset,
+            lang,
         };
         Some(run::place(&input, screen))
     }
@@ -789,6 +1196,19 @@ impl App {
 
     /// 画面を描く。地は塗らない（光の段が、egui の下に描く）。
     pub fn ui(&mut self, ui: &mut egui::Ui) {
+        if self.styled_motion != Some(self.reduced_motion) {
+            let reduced = self.reduced_motion;
+            ui.ctx().all_styles_mut(|style| {
+                let normal = egui::Style::default();
+                style.animation_time = if reduced { 0.0 } else { normal.animation_time };
+                style.scroll_animation = if reduced {
+                    egui::style::ScrollAnimation::none()
+                } else {
+                    normal.scroll_animation
+                };
+            });
+            self.styled_motion = Some(reduced);
+        }
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| self.screen(ui));
@@ -822,6 +1242,8 @@ impl App {
         let before = (
             self.view,
             self.repo.clone(),
+            self.filters.clone(),
+            self.lang(),
             self.expanded,
             placed.first_row,
         );
@@ -861,13 +1283,21 @@ impl App {
         {
             self.open_day(k);
         }
-        let after = (self.view, self.repo.clone(), self.expanded, self.first_row);
+        let after = (
+            self.view,
+            self.repo.clone(),
+            self.filters.clone(),
+            self.lang(),
+            self.expanded,
+            self.first_row,
+        );
         if after != before {
             return None;
         }
         if let Some(day) = hovered.and_then(|k| self.trends.as_ref()?.days.get(k)) {
             let day = day.clone();
-            grid.on_hover_ui_at_pointer(|ui| day_tooltip(ui, &day));
+            let lang = self.lang();
+            grid.on_hover_ui_at_pointer(|ui| day_tooltip(ui, &day, lang));
         }
         Some(placed)
     }
@@ -897,6 +1327,8 @@ impl App {
             self.runs.len(),
             self.view,
             self.repo.clone(),
+            self.filters.clone(),
+            self.lang(),
         );
         let placed = self.place(screen);
         let panel = self.place_panel(screen);
@@ -985,7 +1417,7 @@ impl App {
             let line = ui
                 .interact(*rect, egui::Id::unique(("line", k)), egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("移りで、この repo を見る");
+                .on_hover_text(self.lang().t("see-trends"));
             if line.clicked() && !over_panel {
                 self.set_repo(Some(repo.clone()));
                 self.set_view(View::Trends);
@@ -1032,6 +1464,8 @@ impl App {
             self.runs.len(),
             self.view,
             self.repo.clone(),
+            self.filters.clone(),
+            self.lang(),
         );
         // 替わったら、描く時に置き直す（替わった後の見方で）。
         if after != before {
@@ -1042,8 +1476,8 @@ impl App {
             && let Some(k) = placed.hit(pos)
         {
             let row = self.rows()[k].clone();
-            let now = self.now();
-            lanes.on_hover_ui_at_pointer(|ui| tooltip(ui, &row, now));
+            let (now, lang) = (self.now(), self.lang());
+            lanes.on_hover_ui_at_pointer(|ui| tooltip(ui, &row, now, lang));
         }
         Some((placed, panel))
     }
@@ -1096,8 +1530,9 @@ impl App {
         self.panel = panel;
     }
 
+    /// 窓の答えの行のうち、絞りに合う物（帯の当たりの番号は、この並びの番号）。
     fn rows(&self) -> &[RunRow] {
-        self.answer.as_ref().map_or(&[], |a| &a.runs)
+        &self.shown
     }
 
     /// 最後に描いた枚の、egui の下に描く板と形（帯の画面と、run の板）。
@@ -1120,25 +1555,18 @@ impl App {
         self.trends_layout.as_ref()
     }
 
-    /// 今の条件の URL の `#`（`#view=timeline&repo=&from=&to=&run=`。今に付いて動く窓では、`from`・`to` を書かない）。
-    /// 移りの画面では `#view=trends&repo=`。
+    /// 今の条件の URL の `#`（[`hash::format`]。今に付いて動く窓では `from`・`to` を書かず、移りの画面では窓と `run` を
+    /// 書かない。言葉は、選んだ時だけ書く）。
     pub fn hash(&self) -> String {
-        let mut hash = format!("#view={}", self.view.name());
-        if let Some(repo) = &self.repo {
-            hash.push_str(&format!("&repo={repo}"));
-        }
-        if self.view == View::Trends {
-            return hash;
-        }
-        if !self.live
-            && let (Some(from), Some(to)) = (rfc3339(self.window.from), rfc3339(self.window.to))
-        {
-            hash.push_str(&format!("&from={from}&to={to}"));
-        }
-        if let Some(run) = self.selected {
-            hash.push_str(&format!("&run={run}"));
-        }
-        hash
+        hash::format(&Params {
+            view: self.view,
+            repo: self.repo.clone(),
+            workflow: self.filters.workflow.clone(),
+            result: self.filters.result,
+            window: (!self.live).then_some((self.window.from, self.window.to)),
+            run: self.selected,
+            lang: self.chosen_lang,
+        })
     }
 
     /// 窓を掴んでいる間か（URL の `#` は、離してから書く）。
@@ -1217,22 +1645,33 @@ impl App {
             } else {
                 String::new()
             },
+            lang: self.lang().code(),
+            runs: match self.view {
+                View::Timeline => self.layout.summary.runs,
+                View::Trends => 0,
+            },
+            chip_probe: if bar.chips[1].is_positive() {
+                point(bar.chips[1].center())
+            } else {
+                String::new()
+            },
+            menu: self.menu.map_or("", Chip::name),
         }
     }
 }
 
-/// 答えを読む。読めなければ、画面に出す訳（server の誤りの `message` か、決まった字）。
-fn read<T: serde::de::DeserializeOwned>(status: u16, body: &[u8]) -> Result<T, String> {
+/// 答えを読む。読めなければ、画面に出す訳（server の誤りの `message` か、決まった訳）。
+fn read<T: serde::de::DeserializeOwned>(status: u16, body: &[u8]) -> Result<T, Failure> {
     if status == 200 {
-        return serde_json::from_slice(body).map_err(|_| "答えの形が違う".to_owned());
+        return serde_json::from_slice(body).map_err(|_| Failure::Shape);
     }
     if status == 0 {
-        return Err("server に届かない".to_owned());
+        return Err(Failure::Unreachable);
     }
     let message = serde_json::from_slice::<serde_json::Value>(body)
         .ok()
         .and_then(|v| v.get("message")?.as_str().map(str::to_owned));
-    Err(message.unwrap_or_else(|| format!("server が {status} を返した")))
+    Err(message.map_or(Failure::Status(status), Failure::Message))
 }
 
 /// 字 1 つを、決めた所に置く（折り返さない。押せない）。
@@ -1255,47 +1694,61 @@ fn put(ui: &mut egui::Ui, t: &Text) {
 }
 
 /// 移りの図の点の中身（重ねた時）: 日・試みの数・run の秒の中ほどと遅い 1 割・待ちの中ほど・落ちた数。
-fn day_tooltip(ui: &mut egui::Ui, day: &TrendDay) {
-    let workflow = day.workflow.rsplit('/').next().unwrap_or(&day.workflow);
-    ui.label(RichText::new(format!("{workflow} ・ {}", day.day)).color(theme::MUTE));
-    ui.label(format!(
-        "中ほど {} ・ 遅い 1 割 {}",
-        duration_text(day.median_duration_seconds),
-        duration_text(day.p90_duration_seconds)
+fn day_tooltip(ui: &mut egui::Ui, day: &TrendDay, lang: Lang) {
+    ui.label(RichText::new(format!("{} ・ {}", short(&day.workflow), day.day)).color(theme::MUTE));
+    ui.label(lang.f(
+        "day-tooltip-duration",
+        &[
+            ("median", lang.duration(day.median_duration_seconds).into()),
+            ("p90", lang.duration(day.p90_duration_seconds).into()),
+        ],
     ));
     let wait = day
         .median_wait_seconds
-        .map_or_else(|| "分からない".to_owned(), duration_text);
-    ui.label(format!(
-        "{} 本 ・ 待ちの中ほど {wait} ・ 落ちた {} 本",
-        day.count, day.failures
+        .map_or_else(|| lang.t("unknown"), |d| lang.duration(d));
+    ui.label(lang.f(
+        "day-tooltip-count",
+        &[
+            ("n", day.count.into()),
+            ("wait", wait.into()),
+            ("failures", day.failures.into()),
+        ],
     ));
-    ui.label(RichText::new("押すと、この日の帯へ").color(theme::MUTE));
+    ui.label(RichText::new(lang.t("day-tooltip-open")).color(theme::MUTE));
 }
 
 /// run の中身（重ねた時）: workflow・題・branch・待ち・長さ・結果。
-fn tooltip(ui: &mut egui::Ui, row: &RunRow, now: i64) {
+fn tooltip(ui: &mut egui::Ui, row: &RunRow, now: i64, lang: Lang) {
     let t = times(row, now);
-    let workflow = row.workflow.rsplit('/').next().unwrap_or(&row.workflow);
-    ui.label(RichText::new(format!("{workflow} #{}", row.run_number)).color(theme::MUTE));
-    ui.label(row.title.as_deref().unwrap_or("（題なし）"));
+    ui.label(
+        RichText::new(format!("{} #{}", short(&row.workflow), row.run_number)).color(theme::MUTE),
+    );
+    ui.label(row.title.clone().unwrap_or_else(|| lang.t("no-title")));
     let mut line = row.branch.clone().unwrap_or_default();
     if row.attempt > 1 {
-        line.push_str(&format!(" ・ {} 度目", row.attempt));
+        line.push_str(" ・ ");
+        line.push_str(&lang.f("attempt-nth", &[("n", row.attempt.into())]));
     }
     if !line.is_empty() {
         ui.label(RichText::new(line).color(theme::MUTE));
     }
     let wait = t
         .wait
-        .map_or_else(|| "分からない".to_owned(), duration_text);
+        .map_or_else(|| lang.t("unknown"), |d| lang.duration(d));
     let length = match row.duration_seconds {
-        Some(d) => duration_text(d),
-        None => format!("{}（続いている）", duration_text(t.end - t.start)),
+        Some(d) => lang.duration(d),
+        None => lang.f(
+            "still-running",
+            &[("d", lang.duration(t.end - t.start).into())],
+        ),
     };
-    ui.label(format!(
-        "待ち {wait} ・ 長さ {length} ・ {}",
-        result_text(row)
+    ui.label(lang.f(
+        "run-tooltip",
+        &[
+            ("wait", wait.into()),
+            ("length", length.into()),
+            ("result", result_text(row, lang).into()),
+        ],
     ));
 }
 
@@ -1315,7 +1768,7 @@ mod tests {
         assert!(!entry.due(0.0, &[]));
         // 読めなかった: 15 秒後に読み直す。
         entry.asking = false;
-        entry.failure = Some("server に届かない".to_owned());
+        entry.failure = Some(Failure::Unreachable);
         entry.at = 1000.0;
         assert!(!entry.due(1000.0 + POLL_MS - 1.0, &[]));
         assert!(entry.due(1000.0 + POLL_MS, &[]));
