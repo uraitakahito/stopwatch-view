@@ -52,7 +52,7 @@ use filter::{Chip, Filters, Outcome, counts, short};
 use hash::Params;
 use i18n::Lang;
 pub use scene::Scene;
-use timeline::{Bar, Chips, Input, Layout, Text, layout, result_text};
+use timeline::{Bar, Chips, Input, Layout, Measure, Text, layout, result_text};
 
 /// 開いている間、`/api/timelines` を読み直す間（ミリ秒）。隠れた tab では読まない（ブラウザが描くのを止める）。
 pub const POLL_MS: f64 = 15_000.0;
@@ -762,7 +762,7 @@ impl App {
         names.into_iter().collect()
     }
 
-    fn place(&self, screen: Rect) -> Layout {
+    fn place(&self, ctx: &egui::Context, screen: Rect) -> Layout {
         let reserve = if self.selected.is_some() {
             run::reserve(screen)
         } else {
@@ -800,6 +800,13 @@ impl App {
             chips: self.chips(),
             lang,
             lines: &self.lines(),
+            measure: Some(Measure(&|text, size| {
+                ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(text.to_owned(), egui::FontId::proportional(size), theme::FG)
+                        .size()
+                        .x
+                })
+            })),
         };
         layout(&input, screen)
     }
@@ -1334,7 +1341,7 @@ impl App {
             self.filters.clone(),
             self.lang(),
         );
-        let placed = self.place(screen);
+        let placed = self.place(ui.ctx(), screen);
         let panel = self.place_panel(screen);
         // 重ねた run の板の上に指が在る間は、下の帯の画面に、寄せ・動かし・重ねた中身を渡さない。
         let pointer = ui.input(|i| i.pointer.hover_pos());
@@ -1494,7 +1501,7 @@ impl App {
         kept: Option<(Layout, Option<run::Placed>)>,
     ) {
         let (placed, panel) =
-            kept.unwrap_or_else(|| (self.place(screen), self.place_panel(screen)));
+            kept.unwrap_or_else(|| (self.place(ui.ctx(), screen), self.place_panel(screen)));
         let mut scene = placed.scene.clone();
         match &panel {
             // 重ねた板の下の字は、板の高さの所だけ板の左で切り、みな淡くする。
@@ -1685,10 +1692,22 @@ fn put(ui: &mut egui::Ui, t: &Text) {
         .painter()
         .layout_no_wrap(t.text.clone(), font.clone(), t.color);
     let rect = t.align.anchor_size(t.pos, galley.size());
-    let mut rich = RichText::new(&t.text).font(font).color(t.color);
-    if let Some(back) = t.back {
-        rich = rich.background_color(back);
+    // 板の高さは置き方の四角のまま（札の段から出さない）。幅は、描いた字の幅に、左と同じ余白を右にも足した物。
+    if let Some(plate) = t.plate {
+        let pad = rect.min.x - plate.rect.min.x;
+        let back = Rect::from_min_max(
+            plate.rect.min,
+            egui::pos2(rect.max.x + pad, plate.rect.max.y),
+        );
+        ui.painter().rect(
+            back,
+            4.0,
+            plate.fill,
+            plate.stroke,
+            egui::StrokeKind::Inside,
+        );
     }
+    let rich = RichText::new(&t.text).font(font).color(t.color);
     ui.put(
         rect,
         egui::Label::new(rich)

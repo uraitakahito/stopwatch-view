@@ -7,7 +7,8 @@
 //! - 目盛り（[`ticks`]・[`marks`]）: 窓の長さと幅から、太い線の間を 1 分〜1 日から選び、細い線をその間に置く。
 //!   刻みは、その地の時刻（UTC から東への秒）でそろえる。
 //! - 長い待ちの札（[`merge_badges`]）: 同じ行で、前の札（まとめた札）の右の端より左に始まる札は 1 つにまとめる（数と、
-//!   いちばん長い待ち）。札の幅は、字の数から見積もる（[`estimate_width`]）。
+//!   いちばん長い待ち）。札の幅は、画面が量った字の幅（量れない時は、字の数からの見積もり [`estimate_width`]）。
+//!   まとめた札は、行の左右の端の内に、隣に重ねずに置く（[`fit_badges`]）。
 //! - 長い待ちを順に見る（[`next_long_wait`]）: 前に選んだ物より後に始まった、次の長い待ち（終わりまで行けば初めに戻る）。
 //! - 試みの時刻（[`times`]）と、窓の数（[`summarize`]）: 窓に始まった試みの数・待ちの遅い 1 割（p90。最も近い順位）・
 //!   いちばん長い待ち・落ちた数・長い待ち（[`BADGE_SECONDS`] 以上）の試み。
@@ -246,6 +247,42 @@ pub fn merge_badges(items: &[(f32, i64)], width: impl Fn(usize, i64) -> f32) -> 
         }
     }
     badges
+}
+
+/// まとめた札（[`merge_badges`] の結果。左から）を、`[left, right]` の内に、隣と `gap` 以上離して置き、札と左の位置を返す。
+/// 右の端より出る札は左へ送り、送った札に前の札が近ければ、前の札も左へ送る。それで左の端より出るなら、左の 2 つの札を
+/// 1 つにまとめて置き直す（1 つの札が行より広い時だけ、左の端に置いて右に出す）。`width` は [`merge_badges`] と同じ。
+pub fn fit_badges(
+    mut badges: Vec<Badge>,
+    width: impl Fn(usize, i64) -> f32,
+    left: f32,
+    right: f32,
+    gap: f32,
+) -> Vec<(Badge, f32)> {
+    loop {
+        let mut xs = vec![0.0; badges.len()];
+        let mut limit = right;
+        for (k, badge) in badges.iter().enumerate().rev() {
+            xs[k] = badge
+                .x
+                .max(left)
+                .min(limit - width(badge.count, badge.longest));
+            limit = xs[k] - gap;
+        }
+        if badges.len() < 2 || xs[0] >= left {
+            if let Some(x) = xs.first_mut() {
+                *x = x.max(left);
+            }
+            return badges.into_iter().zip(xs).collect();
+        }
+        let second = badges.remove(1);
+        let first = &mut badges[0];
+        first.count += second.count;
+        if second.longest > first.longest {
+            first.longest = second.longest;
+            first.index = second.index;
+        }
+    }
 }
 
 /// 字 `text` を大きさ `size`（点）で描いた時の幅の見積もり: ASCII の字は大きさの 0.6 倍、ほかの字（日本語など）は 1 倍。
@@ -573,6 +610,56 @@ mod tests {
         );
         // 1 つだけの札の右の端（60）ちょうどに始まる札は、まとめない。
         assert_eq!(merge_badges(&[(0.0, 90), (60.0, 90)], width).len(), 2);
+    }
+
+    #[test]
+    fn 札は_右の端より出れば左へ送り_前の札に重ねず_入らなければまとめる() {
+        let fixed = |_: usize, _: i64| 100.0;
+        let badge = |x: f32, longest: i64, index: usize| Badge {
+            x,
+            count: 1,
+            longest,
+            index,
+        };
+        // 行は 0〜500。右の端の近く（450）の札は 400 へ送り、そのために前の札（330）も 296 へ送る（間は 4 点）。
+        let placed = fit_badges(
+            vec![badge(0.0, 61, 0), badge(330.0, 90, 1), badge(450.0, 75, 2)],
+            fixed,
+            0.0,
+            500.0,
+            4.0,
+        );
+        let xs: Vec<f32> = placed.iter().map(|p| p.1).collect();
+        assert_eq!(xs, vec![0.0, 296.0, 400.0]);
+        // 行が 250 点しか無ければ、3 つ（と間）は入らないので、左の 2 つをまとめて、2 つの札にする。
+        let placed = fit_badges(
+            vec![badge(0.0, 61, 0), badge(120.0, 90, 1), badge(200.0, 75, 2)],
+            fixed,
+            0.0,
+            250.0,
+            4.0,
+        );
+        assert_eq!(placed.len(), 2);
+        assert_eq!(
+            placed[0].0,
+            Badge {
+                x: 0.0,
+                count: 2,
+                longest: 90,
+                index: 1
+            }
+        );
+        assert_eq!((placed[0].1, placed[1].1), (0.0, 150.0));
+        // どの札も重ならず、行の内。
+        for pair in placed.windows(2) {
+            assert!(pair[0].1 + 100.0 + 4.0 <= pair[1].1);
+        }
+        // 1 つの札が行より広ければ、左の端に置く。
+        assert_eq!(
+            fit_badges(vec![badge(30.0, 61, 0)], fixed, 0.0, 80.0, 4.0)[0].1,
+            0.0
+        );
+        assert!(fit_badges(Vec::new(), fixed, 0.0, 80.0, 4.0).is_empty());
     }
 
     #[test]
