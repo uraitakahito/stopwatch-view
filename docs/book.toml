@@ -1,0 +1,14 @@
+# stopwatch-view の本（mdBook）。作るのは `mdbook build docs`（CI の docs.yml も同じ）。
+[book]
+title = "stopwatch-view"
+description = "GitHub Actions の run と job が、runner をどれだけ待ち、どれだけ動いたかを、時間の帯と速さの移りで見せる画面"
+language = "ja"
+src = "src"
+
+[build]
+build-dir = "book"
+
+[output.html]
+git-repository-url = "https://github.com/uraitakahito/stopwatch-view"
+edit-url-template = "https://github.com/uraitakahito/stopwatch-view/edit/main/docs/{path}"
+site-url = "/stopwatch-view/"

@@ -1,0 +1,10 @@
+# stopwatch-view の芯: actions-stopwatch の答えの形と、画面の純な計算（時間の帯・速さの移り）を置く所。
+# 画面を持たず、async でもない。server（crates/server）と、画面（crates/app。WebAssembly）の両方が使う。
+# 今は、名と版だけ。答えの形と計算は、後の PR で足す。
+[package]
+name = "stopwatch-view-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true

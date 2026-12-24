@@ -1,0 +1,46 @@
+# stopwatch-view の server。画面を配る所（アクセス制御・/healthz・画面の file・許しの文の /licenses/）。
+# data は持たない。鍵も token も持たない。actions-stopwatch の API を読む所は、後で足す。
+# binary は stopwatch-view-server（src/main.rs）。
+[package]
+name = "stopwatch-view"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+# server を起こす binary。
+name = "stopwatch-view-server"
+path = "src/main.rs"
+
+[dependencies]
+# 起きた時の記録の行に出す名。
+stopwatch-view-core = { path = "../core" }
+axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
+# アクセス制御の層が、本文を上限まで読む・HEAD の答えの本文の大きさを見る。
+http-body = "1"
+http-body-util = "0.1"
+# 配る file の ETag（中身の SHA-256 の頭）。
+sha2 = "0.11"
+# /healthz と、アクセス制御の層が断る答えの JSON。
+serde_json = "1"
+# /healthz の今の時刻（RFC 3339）。
+time = { version = "0.3", features = ["formatting"] }
+tokio = { version = "1.54", features = ["fs", "rt-multi-thread", "macros", "net", "signal", "time"] }
+# `Accept-Encoding: gzip` の問いに、画面の file などの答えを gzip で返す層。縮め方は gzip だけ。
+tower-http = { version = "0.7", default-features = false, features = ["compression-gzip"] }
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+# 時刻つきの記録（stdout）。
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt", "registry"] }
+
+[dev-dependencies]
+# gzip で返った答えを、試験が開いて中身を比べる（tests/web.rs）。
+flate2 = "1"
+# /healthz の now が RFC 3339 の時刻かを、試験が読む。
+time = { version = "0.3", features = ["parsing"] }
+tower = { version = "0.5", features = ["util"] }
+
+[lints.clippy]
+await_holding_lock = "deny"
+disallowed_methods = "deny"

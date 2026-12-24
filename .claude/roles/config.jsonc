@@ -1,0 +1,65 @@
+// この repo（とその上の folder）で、roster でメンバーを起こしたときの設定。書いていない欄は既定のまま。
+{
+  // roster push が、push の前に流す確かめ（書き方は roster の docs-site の設定のページの「push の前の確かめ」）。
+  // CI（ci.yml の test と docs.yml）の中で手元で速く流せる物。試験と、依存の弱点・license の検査は CI に任せる。
+  // clippy-wasm は、wasm の時だけ build する code（ブラウザの入口）を見る（target が空の時は 1 分ほど、2 回目からは数秒）。
+  // 画面の build（ci/build-web.sh。30 秒ほど）と試験は、CI に任せる。
+  "push": {
+    "checks": [
+      {
+        "name": "fmt",
+        "run": ["cargo", "fmt", "--all", "--check"],
+      },
+      {
+        "name": "clippy",
+        "run": ["cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings"],
+      },
+      {
+        "name": "clippy-wasm",
+        "run": ["cargo", "clippy", "--locked", "--target", "wasm32-unknown-unknown", "-p", "stopwatch-view-app", "--", "-D", "warnings"],
+      },
+      {
+        "name": "check-wording",
+        "run": ["ci/check-wording.sh"],
+      },
+      {
+        "name": "docs-only",
+        "run": ["ci/test-docs-only.sh"],
+      },
+      {
+        "name": "test-pull-image",
+        "run": ["ci/test-pull-image.sh"],
+      },
+      {
+        "name": "docs-build",
+        "run": ["mdbook", "build", "docs"],
+      },
+    ],
+  },
+  "infra": {
+    // GitHub Actions の run と job を見せる画面のサーバー（stopwatch-view の container）。止めると、Product Manager が開いている画面が出なくなる。
+    // data も volume も持たないので、起こし直しても失う物は無い。起こす・止める・版を上げるのは、heptascope と同じ
+    // 「TPM に相談」（guard: tpm。DevOps Engineer メンバーだけが打てる）。
+    // roster の guard の当て方（roster の docs-site の設定のページの「環境の手続き」）のうち、要るところだけ:
+    // - 項目は命令の語で当てる。間に旗や値が挟まってもよい（container rm -f stopwatch-view・container stop -t 5 stopwatch-view も
+    //   container rm stopwatch-view・container stop stopwatch-view の項目で当たる）。container の命令の旗はそろえてから当てるので、
+    //   --name=stopwatch-view も --name stopwatch-view の項目で当たる。
+    // - 当てるのは命令の位置の語だけで、名は丸ごとの一致。--name stopwatch-view-x や、CI の試しの container の名
+    //   （smoke-stopwatch-view など）を的にする命令には当たらない。引用した引数・commit の文・探す字・here-document の本文に名を書いても止まらない。
+    // - 名を宣言した container（--name の項目）を的にする container の命令は、ここに書いていない動詞（exec・cp・commit・export など）でも
+    //   止まる。読むだけの logs・inspect・stats・ls は通る。
+    // start・healthz・version は、まだ書かない。v0.1.0 で DevOps Engineer メンバーが container を起こす時に、docs の起こし方の
+    // 手順と一緒に足す（healthz は http://127.0.0.1:8820/healthz になる）。
+    "stopwatch-view": {
+      "guard": "tpm",
+      "match": [
+        "--name stopwatch-view",
+        "container start stopwatch-view",
+        "container stop stopwatch-view",
+        "container kill stopwatch-view",
+        "container delete stopwatch-view",
+        "container rm stopwatch-view",
+      ],
+    },
+  },
+}

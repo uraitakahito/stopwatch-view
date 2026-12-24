@@ -1,0 +1,54 @@
+/* 画面は canvas 1 枚（egui が、その中に描く）。地の色は、画面の地と同じ。 */
+html,
+body {
+  margin: 0;
+  height: 100%;
+  background: #0d1016;
+  overflow: hidden;
+}
+
+/* 縦に、canvas と、その下の細い行（許しの文への link）を並べる。 */
+body {
+  display: flex;
+  flex-direction: column;
+}
+
+/* canvas は、下の行を除いた高さをみな使う（eframe は canvas の大きさに合わせて描く）。 */
+canvas {
+  display: block;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+}
+
+/* 画面を起こせなかった時、boot.js が canvas を隠す（hidden）。上の display: block は UA の [hidden] より強いので、ここで隠す。 */
+canvas[hidden] {
+  display: none;
+}
+
+/* 画面を起こせなかった時の訳（boot.js が書く）。 */
+#message {
+  position: absolute;
+  top: 40%;
+  left: 0;
+  right: 0;
+  margin: 0;
+  padding: 0 24px;
+  color: #e2e8f2;
+  font: 15px/1.6 system-ui, sans-serif;
+  text-align: center;
+}
+
+/* 画面と一緒に配る物（wasm に入る crate・font・Rust の std）の許しの文への link（server の /licenses/）。
+   canvas の下の細い行の右の端に置く（canvas に重ねると、画面の部品に重なるため）。
+   画面を起こせず canvas を隠した時も、下の端に残る（margin-top: auto）。 */
+#licenses {
+  flex: none;
+  align-self: flex-end;
+  margin-top: auto;
+  padding: 1px 6px 2px;
+  color: #8a94a6;
+  /* 行の高さを整数の 15px にし、行を 18px に揃える（canvas の高さが小数にならない）。 */
+  font: 11px/15px system-ui, sans-serif;
+  opacity: 0.7;
+}
