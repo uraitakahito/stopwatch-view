@@ -32,7 +32,7 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 | `from`・`to` | 期間（`from` 以後、`to` より前）。RFC 3339 の時刻で、どちらも要る。時差の付いた時刻も受け、答えでは UTC にする。長さは **8 日まで** |
 | `repo` | この repo（`<owner>/<name>`）の物だけ。書かなければ、repo をまたぐ |
 
-`runs` は、期間に少しでも重なる試み（流し直した run は、試みごとに 1 行）を、始まりの順に並べた物です。行ごとに: `id`（run の id）・`attempt`・`repo`・`workflow`・`runNumber`・`title`（commit の文の 1 行目）・`branch`・`event`・`status`・`conclusion`・`hitTimeLimit`・`queuedAt`（試みの始まり）・`startedAt`（どれかの job が初めて動き出した時）・`finishedAt`（走っていれば `null`）・`seenAt`（GitHub から最後に受け取った時）・`waiting` と `running`（待ちと実行の区間。job の重なりは 1 つにまとめてある）・`waitSeconds`（待ちの区間の和）・`durationSeconds`（`queuedAt` から `finishedAt` まで）・`url`（GitHub の画面）。
+`runs` は、期間に少しでも重なる試み（流し直した run は、試みごとに 1 行）を、始まりの順に並べた物です。行ごとに: `id`（run の id）・`attempt`・`repo`・`workflow`・`runNumber`・`title`（commit の文の 1 行目）・`branch`・`event`・`status`・`conclusion`・`hitTimeLimit`・`queuedAt`（試みの始まり）・`startedAt`（どれかの job が初めて動き出した時）・`finishedAt`（走っていれば `null`）・`seenAt`（GitHub から最後に受け取った時）・`waiting` と `running`（待ちと実行の区間。job の重なりは 1 つにまとめてある）・`jobsKnown`（actions-stopwatch がこの試みの job をもう聞いたか。`false` の間は、区間が空か前に聞いた時の物）・`waitSeconds`（待ちの区間の和。`jobsKnown` が `false` の時と、続いている区間がある時は `null`）・`durationSeconds`（`queuedAt` から `finishedAt` まで）・`url`（GitHub の画面）。
 
 サーバーは `ListRunTimelines` を 200 行ずつ、頁の終わりまで読んで並べます。行は **20 000 行まで**です。超えれば、そこで切って `truncated: true` を返します（期間の終わりの側の行が欠けます）。
 
@@ -46,9 +46,9 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 - 数えるのは、期間に始まり（`queuedAt`）、終わった試みだけです。走っている試みは数えません。
 - 日は、試みの始まりを `offset` 分ずらした地の日（`YYYY-MM-DD`）です。
-- `days` は (repo, workflow, 日) ごとの: `count`（試みの数）・`medianDurationSeconds`・`p90DurationSeconds`（run の秒）・`medianWaitSeconds`・`p90WaitSeconds`（待ちの秒）・`failures`（`conclusion` が `failure`・`timed_out`・`startup_failure` の数）。
+- `days` は (repo, workflow, 日) ごとの: `count`（試みの数）・`medianDurationSeconds`・`p90DurationSeconds`（run の秒）・`waitCount`（待ちの秒の分かる試みの数。job をまだ聞いていない試みは `count` に入り、ここには入らない）・`medianWaitSeconds`・`p90WaitSeconds`（待ちの秒。`waitCount` が 0 なら `null`）・`failures`（`conclusion` が `failure`・`timed_out`・`startup_failure` の数）。
 - 中央値と 90 % の値は、**最も近い順位**（nearest-rank）で決めます: 小さい順に並べた n 個の値の、`ceil(p / 100 × n)` 番目（1 から数える）。間の値は作らず、中央値も 2 つの値の平均にしません（4 つの値 10・20・30・40 の中央値は 20、90 % は 40）。
-- `summaries` は (repo, workflow) ごとの、試みのある初めの日（`firstDay`）と終わりの日（`latestDay`）の比べです: 終わりの日の `latestCount`・`latestMedianDurationSeconds`・`latestMedianWaitSeconds` と、初めの日からの中央値の変わり（`durationChangePercent`・`waitChangePercent`。% で小数 1 桁）。どちらかの日の試みが 5 つより少ない・日が 1 つだけ・初めの日の値が 0 なら、変わりは `null` です。
+- `summaries` は (repo, workflow) ごとの、試みのある初めの日（`firstDay`）と終わりの日（`latestDay`）の比べです: 終わりの日の `latestCount`・`latestMedianDurationSeconds`・`latestMedianWaitSeconds` と、初めの日からの中央値の変わり（`durationChangePercent`・`waitChangePercent`。% で小数 1 桁）。どちらかの日の試みが 5 つより少ない・日が 1 つだけ・初めの日の値が 0 なら、変わりは `null` です（待ちの変わりは、試みの数の代わりに `waitCount` で見ます）。
 - `truncated` は、元の行を行の上限で切ったかです。
 
 ## 控え

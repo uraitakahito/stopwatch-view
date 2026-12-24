@@ -145,7 +145,10 @@ pub struct RunRow {
     pub waiting: Vec<Span>,
     /// どれかの job が動いていた区間（重なりは 1 つにまとめてある）。
     pub running: Vec<Span>,
-    /// 待ちの秒（`waiting` の長さの和）。続いている区間があれば無い。
+    /// actions-stopwatch が、この試みの job をもう聞いたか。`false` の間は、`waiting`・`running` が空か、前に聞いた時の物
+    /// （collector が試みの終わりを見てから job を聞くまでの間）。
+    pub jobs_known: bool,
+    /// 待ちの秒（`waiting` の長さの和）。続いている区間がある時と、job をまだ聞いていない時（`jobsKnown` が `false`）は無い。
     pub wait_seconds: Option<i64>,
     /// run の秒（`queuedAt` から `finishedAt` まで）。走っていれば無い。
     pub duration_seconds: Option<i64>,
@@ -246,8 +249,11 @@ pub struct TrendDay {
     pub count: u32,
     pub median_duration_seconds: i64,
     pub p90_duration_seconds: i64,
-    pub median_wait_seconds: i64,
-    pub p90_wait_seconds: i64,
+    /// 待ちの秒の分かる試みの数（job をまだ聞いていない試みは、`count` には入るが、ここと待ちの値には入らない）。
+    pub wait_count: u32,
+    /// 待ちの秒の中央値と 90 % の値。待ちの秒の分かる試みが無ければ無い。
+    pub median_wait_seconds: Option<i64>,
+    pub p90_wait_seconds: Option<i64>,
     /// 落ちた試みの数（`conclusion` が `failure`・`timed_out`・`startup_failure`）。
     pub failures: u32,
 }
@@ -265,11 +271,11 @@ pub struct TrendSummary {
     /// 終わりの日の試みの数。
     pub latest_count: u32,
     pub latest_median_duration_seconds: i64,
-    pub latest_median_wait_seconds: i64,
+    pub latest_median_wait_seconds: Option<i64>,
     /// 終わりの日の run の秒の中央値が、初めの日から何 % 変わったか（小数 1 桁）。
     /// どちらかの日の試みが 5 つより少ない・日が 1 つだけ・初めの日の値が 0 なら `null`。
     pub duration_change_percent: Option<f64>,
-    /// 待ちの秒の中央値の、同じ比べ。
+    /// 待ちの秒の中央値の、同じ比べ（数えるのは、待ちの秒の分かる試み（`waitCount`）の数）。
     pub wait_change_percent: Option<f64>,
 }
 

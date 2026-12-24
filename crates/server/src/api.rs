@@ -58,7 +58,13 @@ macro_rules! run_row {
             started_at: running.first().map(|s| s.start),
             finished_at,
             seen_at: utc(t.seen_at())?,
-            wait_seconds: total_seconds(&waiting),
+            jobs_known: t.jobs_known(),
+            // job をまだ聞いていない間の区間は、空か前に聞いた時の物なので、待ちの秒を出さない（0 と読ませない）。
+            wait_seconds: if t.jobs_known() {
+                total_seconds(&waiting)
+            } else {
+                None
+            },
             duration_seconds: finished_at.map(|f| (f - queued_at).whole_seconds()),
             waiting,
             running,
@@ -167,7 +173,13 @@ async fn trends_path(State(api): State<Arc<Api>>, Query(params): Params) -> Resp
     let offset = match params.get("offset").map(String::as_str) {
         None | Some("") => 0,
         Some(text) => match text.parse::<i32>() {
-            Ok(n) if n.abs() <= MAX_OFFSET_MINUTES && n.to_string() == text => n,
+            // abs は i32::MIN で桁があふれるので、範囲で見る。
+            Ok(n)
+                if (-MAX_OFFSET_MINUTES..=MAX_OFFSET_MINUTES).contains(&n)
+                    && n.to_string() == text =>
+            {
+                n
+            }
             _ => {
                 return bad(Text::new("errors.query.offset").with_n(MAX_OFFSET_MINUTES as u64));
             }
@@ -203,7 +215,9 @@ impl Window {
             params
                 .get(name)
                 .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
-                .map(|at| at.to_offset(time::UtcOffset::UTC))
+                // UTC に移した先が時刻の範囲を出る字（9999-12-31T23:30:00-01:00 など）は、読めない時刻として断る
+                // （to_offset は panic する。release は panic で process ごと止まる）。
+                .and_then(|at| at.checked_to_offset(time::UtcOffset::UTC))
         };
         let (Some(from), Some(to)) = (at("from"), at("to")) else {
             return Err(Text::new("errors.query.time"));

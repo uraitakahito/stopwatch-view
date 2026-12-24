@@ -100,7 +100,7 @@ async fn timelines_は頁を終わりまで読んで並べる() {
             "finishedAt": "2026-12-01T00:02:00Z", "seenAt": "2026-12-01T00:02:00Z",
             "waiting": [{ "start": "2026-12-01T00:01:00Z", "end": "2026-12-01T00:01:10Z" }],
             "running": [{ "start": "2026-12-01T00:01:10Z", "end": "2026-12-01T00:02:00Z" }],
-            "waitSeconds": 10, "durationSeconds": 60,
+            "jobsKnown": true, "waitSeconds": 10, "durationSeconds": 60,
             "url": "https://github.com/example/beta/actions/runs/1001",
         })
     );
@@ -152,6 +152,12 @@ async fn 期間は_8_日まで_形の違う問いは_400() {
         ),
         (
             "from=2026-12-01&to=2026-12-02",
+            "errors.query.time",
+            "from と to は RFC 3339 の時刻で書く（例 2026-12-01T00:00:00Z）",
+        ),
+        // UTC に移すと 10000 年になる時刻（読み取りは受けるが、移した先が範囲の外）。
+        (
+            "from=2026-12-01T00:00:00Z&to=9999-12-31T23:30:00-01:00",
             "errors.query.time",
             "from と to は RFC 3339 の時刻で書く（例 2026-12-01T00:00:00Z）",
         ),
@@ -386,7 +392,7 @@ async fn trends_は日の境を_offset_でずらす() {
         serde_json::json!({
             "repo": "example/alpha", "workflow": ".github/workflows/build.yml", "day": "2026-12-01",
             "count": 10, "medianDurationSeconds": 60, "p90DurationSeconds": 60,
-            "medianWaitSeconds": 10, "p90WaitSeconds": 10, "failures": 0,
+            "waitCount": 10, "medianWaitSeconds": 10, "p90WaitSeconds": 10, "failures": 0,
         })
     );
     assert_eq!(days[1]["repo"], "example/beta");
@@ -400,7 +406,8 @@ async fn trends_は日の境を_offset_でずらす() {
     let utc = ok_json(&router, &format!("/api/trends?{DAY}")).await;
     assert_eq!(utc["offsetMinutes"], 0);
     assert_eq!(utc["days"][0]["day"], "2026-12-01");
-    for offset in ["841", "-841", "abc", "1.5", "+540"] {
+    // −2147483648 は、abs で桁があふれる値（範囲で見るので断る）。
+    for offset in ["841", "-841", "abc", "1.5", "+540", "-2147483648"] {
         let (status, headers, body) =
             send(&router, get(&format!("/api/trends?{DAY}&offset={offset}"))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{offset}: {body}");
@@ -411,6 +418,33 @@ async fn trends_は日の境を_offset_でずらす() {
             "offset は UTC から東への分の整数で、840 分まで（西は − を付ける）"
         );
     }
+}
+
+#[tokio::test]
+async fn job_をまだ聞いていない試みは待ちの秒を出さず_移りの待ちに数えない() {
+    let mut rows = rows(2);
+    for row in &mut rows {
+        row["jobsKnown"] = Value::Bool(false);
+        row["waiting"] = serde_json::json!([]);
+        row["running"] = serde_json::json!([]);
+    }
+    let fake = Fake::start(rows).await;
+    let router = app(&fake.url, |_| {});
+    let json = ok_json(&router, &format!("/api/timelines?{DAY}")).await;
+    let run = &json["runs"][0];
+    assert_eq!(run["jobsKnown"], false);
+    assert_eq!(run["waitSeconds"], Value::Null);
+    assert_eq!(run["durationSeconds"], 60);
+    let trends = ok_json(&router, &format!("/api/trends?{DAY}")).await;
+    let day = &trends["days"][0];
+    assert_eq!(day["count"], 1);
+    assert_eq!(day["waitCount"], 0);
+    assert_eq!(day["medianWaitSeconds"], Value::Null);
+    assert_eq!(day["p90WaitSeconds"], Value::Null);
+    assert_eq!(
+        trends["summaries"][0]["latestMedianWaitSeconds"],
+        Value::Null
+    );
 }
 
 #[tokio::test]

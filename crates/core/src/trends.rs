@@ -9,6 +9,8 @@
 //! - 落ちた数は、`conclusion` が `failure`・`timed_out`・`startup_failure` の試み。
 //! - まとめ（[`TrendSummary`]）は、試みのある初めの日と終わりの日の、中央値の変わり（%）。どちらかの日の試みが
 //!   [`MIN_RUNS_FOR_CHANGE`] より少ない・日が 1 つだけ・初めの日の値が 0 なら、変わりは無い（`null`）。
+//! - job をまだ聞いていない試み（`jobsKnown` が `false`）は、試みの数と run の秒には入れ、待ちの数には入れない
+//!   （待ちの秒が分からないので、0 として数えない）。待ちの変わりは、待ちの秒の分かる試みの数で上の決まりを当てる。
 use std::collections::BTreeMap;
 
 use time::{OffsetDateTime, UtcOffset};
@@ -64,15 +66,21 @@ pub fn trends(
         if row.queued_at < from || row.queued_at >= to {
             continue;
         }
-        let (Some(duration), Some(wait)) = (row.duration_seconds, row.wait_seconds) else {
+        let Some(duration) = row.duration_seconds else {
             continue;
         };
-        let day = day_of(row.queued_at, offset);
+        // 移した日が時刻の範囲を出る行（9999 年の末など）は、日を決められないので数えない。
+        let Some(day) = day_of(row.queued_at, offset) else {
+            continue;
+        };
         let bucket = buckets
             .entry((row.repo.clone(), row.workflow.clone(), day))
             .or_default();
         bucket.durations.push(duration);
-        bucket.waits.push(wait);
+        // job をまだ聞いていない試みの待ちは分からない（0 として数えない）。
+        if let Some(wait) = row.wait_seconds {
+            bucket.waits.push(wait);
+        }
         if failed(row.conclusion.as_deref()) {
             bucket.failures += 1;
         }
@@ -82,7 +90,7 @@ pub fn trends(
         .map(|((repo, workflow, day), mut bucket)| {
             bucket.durations.sort_unstable();
             bucket.waits.sort_unstable();
-            // 1 つの日には、少なくとも 1 つの値がある（空の日は作らない）。
+            // 1 つの日には、少なくとも 1 つの run の秒がある（空の日は作らない）。待ちの秒は無いことがある。
             let at = |values: &[i64], p| nearest_rank(values, p).unwrap_or(0);
             TrendDay {
                 repo,
@@ -91,8 +99,9 @@ pub fn trends(
                 count: u32::try_from(bucket.durations.len()).unwrap_or(u32::MAX),
                 median_duration_seconds: at(&bucket.durations, 50),
                 p90_duration_seconds: at(&bucket.durations, 90),
-                median_wait_seconds: at(&bucket.waits, 50),
-                p90_wait_seconds: at(&bucket.waits, 90),
+                wait_count: u32::try_from(bucket.waits.len()).unwrap_or(u32::MAX),
+                median_wait_seconds: nearest_rank(&bucket.waits, 50),
+                p90_wait_seconds: nearest_rank(&bucket.waits, 90),
                 failures: bucket.failures,
             }
         })
@@ -102,14 +111,15 @@ pub fn trends(
 }
 
 /// 時刻の、その地の日（`YYYY-MM-DD`）。
-fn day_of(at: OffsetDateTime, offset: UtcOffset) -> String {
-    let date = at.to_offset(offset).date();
-    format!(
+/// 移した先が時刻の範囲を出れば無い。
+fn day_of(at: OffsetDateTime, offset: UtcOffset) -> Option<String> {
+    let date = at.checked_to_offset(offset)?.date();
+    Some(format!(
         "{:04}-{:02}-{:02}",
         date.year(),
         u8::from(date.month()),
         date.day()
-    )
+    ))
 }
 
 /// (repo, workflow) ごとに、初めの日と終わりの日を比べる。`days` は repo・workflow・日の順。
@@ -121,6 +131,9 @@ fn summarize(days: &[TrendDay]) -> Vec<TrendSummary> {
                 && first.count >= MIN_RUNS_FOR_CHANGE
                 && latest.count >= MIN_RUNS_FOR_CHANGE;
             let change = |old: i64, new: i64| comparable.then(|| percent(old, new)).flatten();
+            let waits_comparable = group.len() > 1
+                && first.wait_count >= MIN_RUNS_FOR_CHANGE
+                && latest.wait_count >= MIN_RUNS_FOR_CHANGE;
             Some(TrendSummary {
                 repo: latest.repo.clone(),
                 workflow: latest.workflow.clone(),
@@ -133,7 +146,10 @@ fn summarize(days: &[TrendDay]) -> Vec<TrendSummary> {
                     first.median_duration_seconds,
                     latest.median_duration_seconds,
                 ),
-                wait_change_percent: change(first.median_wait_seconds, latest.median_wait_seconds),
+                wait_change_percent: match (first.median_wait_seconds, latest.median_wait_seconds) {
+                    (Some(old), Some(new)) if waits_comparable => percent(old, new),
+                    _ => None,
+                },
             })
         })
         .collect()
@@ -195,6 +211,7 @@ mod tests {
                 start: started,
                 end: finished,
             }],
+            jobs_known: true,
             wait_seconds: Some(wait),
             duration_seconds: finished.map(|f| (f - queued).whole_seconds()),
             url: "https://github.com/example/alpha/actions/runs/1".to_owned(),
@@ -251,8 +268,9 @@ mod tests {
                 count: 4,
                 median_duration_seconds: 120,
                 p90_duration_seconds: 240,
-                median_wait_seconds: 20,
-                p90_wait_seconds: 40,
+                wait_count: 4,
+                median_wait_seconds: Some(20),
+                p90_wait_seconds: Some(40),
                 failures: 2,
             }]
         );
@@ -419,7 +437,7 @@ mod tests {
         assert_eq!(build.latest_day, "2026-12-03");
         assert_eq!(build.latest_count, 5);
         assert_eq!(build.latest_median_duration_seconds, 150);
-        assert_eq!(build.latest_median_wait_seconds, 15);
+        assert_eq!(build.latest_median_wait_seconds, Some(15));
         assert_eq!(build.duration_change_percent, Some(50.0));
         assert_eq!(build.wait_change_percent, Some(50.0));
         assert_eq!(summaries[1].latest_count, 4);
@@ -433,5 +451,60 @@ mod tests {
         assert_eq!(percent(300, 400), Some(33.3));
         assert_eq!(percent(300, 200), Some(-33.3));
         assert_eq!(percent(0, 10), None);
+    }
+
+    #[test]
+    fn job_をまだ聞いていない試みは数には入れ_待ちには入れない() {
+        let day = datetime!(2026-12-01 00:00 UTC);
+        let mut rows: Vec<RunRow> = (0..6)
+            .map(|i| {
+                row(
+                    "example/alpha",
+                    "build.yml",
+                    day + Duration::minutes(i),
+                    10,
+                    Some(50),
+                    Some("success"),
+                )
+            })
+            .collect();
+        for r in rows.iter_mut().take(2) {
+            r.jobs_known = false;
+            r.wait_seconds = None;
+        }
+        let (days, _) = trends(&rows, day, day + Duration::days(1), 0);
+        assert_eq!(days[0].count, 6);
+        assert_eq!(days[0].wait_count, 4);
+        assert_eq!(days[0].median_wait_seconds, Some(10));
+        // みな分からなければ、待ちの値は無い（0 にしない）。
+        for r in &mut rows {
+            r.jobs_known = false;
+            r.wait_seconds = None;
+        }
+        let (days, summaries) = trends(&rows, day, day + Duration::days(1), 0);
+        assert_eq!(days[0].wait_count, 0);
+        assert_eq!(days[0].median_wait_seconds, None);
+        assert_eq!(days[0].p90_wait_seconds, None);
+        assert_eq!(summaries[0].latest_median_wait_seconds, None);
+    }
+
+    #[test]
+    fn 日を移すと範囲を出る時刻は数えない() {
+        let at = datetime!(9999-12-31 23:30 UTC);
+        let rows = vec![row(
+            "example/alpha",
+            "build.yml",
+            at,
+            10,
+            Some(50),
+            Some("success"),
+        )];
+        let (days, _) = trends(
+            &rows,
+            at - Duration::hours(1),
+            at + Duration::minutes(10),
+            60,
+        );
+        assert!(days.is_empty());
     }
 }
