@@ -31,6 +31,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use egui::{Rect, RichText};
 use stopwatch_view_core::api::{ReposAnswer, RunAnswer, RunRow, TimelinesAnswer};
+use stopwatch_view_core::run::outdated;
 use stopwatch_view_core::timeline::{
     DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, duration_text, next_long_wait,
     parse_rfc3339, rfc3339, times,
@@ -120,22 +121,22 @@ struct RunEntry {
     /// 答えが無い時の、読めなかった訳。
     failure: Option<String>,
     asking: bool,
-    /// 最後に読めた時刻（ミリ秒）。
+    /// 最後に答えを受けた時刻（読めなかった時も。ミリ秒）。
     at: f64,
 }
 
 impl RunEntry {
-    /// 読み直すか: まだ読んでいない、または、終わっていない試みが在り、前に読んでから 15 秒たった。
-    fn due(&self, now_ms: f64) -> bool {
+    /// 読みに行くか（`now_ms` は今、`rows` は時間の帯の答えの、同じ run の行）。読んでいる間は行かない。まだ読んでいなければ
+    /// すぐ。ほかは、前に答えを受けてから 15 秒たち、読めなかったか、控えた答えが古い（[`outdated`]）時。
+    fn due(&self, now_ms: f64, rows: &[RunRow]) -> bool {
         if self.asking {
             return false;
         }
+        let waited = now_ms - self.at >= POLL_MS;
         match &self.answer {
-            None => self.failure.is_none(),
-            Some(answer) => {
-                answer.attempts.iter().any(|a| a.run.finished_at.is_none())
-                    && now_ms - self.at >= POLL_MS
-            }
+            None if self.failure.is_none() => true,
+            None => waited,
+            Some(answer) => waited && outdated(answer, rows),
         }
     }
 }
@@ -363,8 +364,9 @@ impl App {
             });
         }
         if let Some(id) = self.selected {
+            let rows: Vec<RunRow> = self.rows().iter().filter(|r| r.id == id).cloned().collect();
             let entry = self.runs.entry(id).or_default();
-            if entry.due(self.now_ms) {
+            if entry.due(self.now_ms, &rows) {
                 entry.asking = true;
                 out.push(Request::Run { id });
             }
@@ -427,9 +429,12 @@ impl App {
                         entry.failure = None;
                         entry.at = self.now_ms;
                     }
-                    // 前の答えが在れば、それを出したまま、15 秒後に読み直す。
+                    // 前の答えが在れば、それを出したまま、15 秒後に読み直す。無ければ訳を出し、15 秒後に読み直す。
                     Err(_) if entry.answer.is_some() => entry.at = self.now_ms,
-                    Err(why) => entry.failure = Some(why),
+                    Err(why) => {
+                        entry.failure = Some(why);
+                        entry.at = self.now_ms;
+                    }
                 }
             }
         }
@@ -553,6 +558,13 @@ impl App {
         self.loaded_live = false;
     }
 
+    /// 画面を描き、その後に読みに行く物を返す（[`App::requests`]）。描く間に押して run・試み・job を選び替えた時も、
+    /// 次に描く時（15 秒後のこともある）を待たずに読む。
+    pub fn show(&mut self, ui: &mut egui::Ui) -> Vec<Request> {
+        self.ui(ui);
+        self.requests()
+    }
+
     /// 画面を描く。地は塗らない（光の段が、egui の下に描く）。
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
@@ -572,6 +584,11 @@ impl App {
         );
         let mut placed = self.place(screen);
         let mut panel = self.place_panel(screen);
+        // 重ねた run の板の上に指が在る間は、下の帯の画面に、寄せ・動かし・重ねた中身を渡さない。
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        let over_panel = panel
+            .as_ref()
+            .is_some_and(|p| p.overlay && pointer.is_some_and(|pos| p.rect.contains(pos)));
 
         // 帯の板: 掴んで動かす・ホイールとつまみで寄せる・押して選ぶ・重ねて中身を見る。
         let lanes = ui.interact(
@@ -581,13 +598,13 @@ impl App {
         );
         let span = self.window.seconds() as f32;
         let per_point = span / placed.lanes.width().max(1.0);
-        if lanes.dragged() {
+        if lanes.dragged() && !over_panel {
             let dx = lanes.drag_delta().x;
             if dx != 0.0 {
                 self.move_window(self.window.shift((-dx * per_point).round() as i64));
             }
         }
-        if lanes.hovered() {
+        if lanes.hovered() && !over_panel {
             let (scroll, zoom) = ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta()));
             let factor = f64::from(zoom) * f64::from(scroll.y * 0.003).exp();
             if let Some(pointer) = lanes.hover_pos() {
@@ -601,6 +618,7 @@ impl App {
             }
         }
         if lanes.clicked()
+            && !over_panel
             && let Some(pos) = lanes.interact_pointer_pos()
         {
             let id = placed.hit(pos).map(|k| self.rows()[k].id);
@@ -654,7 +672,12 @@ impl App {
         self.dragging = lanes.dragged() || strip.dragged();
         // run の板（帯の部品より後に置くので、重ねた時は板が上で受ける）: 押す所と、Esc で閉じる。
         if let Some(p) = &panel {
-            let area = ui.interact(p.rect, egui::Id::unique("run-panel"), egui::Sense::click());
+            // 掴む・ホイールも、板が受けて止める（重ねた時に、下の帯の画面へ抜けない）。
+            let area = ui.interact(
+                p.rect,
+                egui::Id::unique("run-panel"),
+                egui::Sense::click_and_drag(),
+            );
             let target = area.hover_pos().and_then(|pos| p.hit(pos));
             if target.is_some() {
                 area.ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -689,7 +712,8 @@ impl App {
         if after != before {
             placed = self.place(screen);
             panel = self.place_panel(screen);
-        } else if let Some(pos) = lanes.hover_pos()
+        } else if !over_panel
+            && let Some(pos) = lanes.hover_pos()
             && let Some(k) = placed.hit(pos)
         {
             let row = self.rows()[k].clone();
@@ -883,3 +907,29 @@ fn tooltip(ui: &mut egui::Ui, row: &RunRow, now: i64) {
 // 試験（tests/）が使う。
 #[cfg(all(test, not(target_arch = "wasm32")))]
 use egui_kittest as _;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_は_まだ読んでいなければすぐ_読めなかったか古ければ_15_秒ごとに読む() {
+        let mut entry = RunEntry::default();
+        assert!(entry.due(0.0, &[]));
+        entry.asking = true;
+        assert!(!entry.due(0.0, &[]));
+        // 読めなかった: 15 秒後に読み直す。
+        entry.asking = false;
+        entry.failure = Some("server に届かない".to_owned());
+        entry.at = 1000.0;
+        assert!(!entry.due(1000.0 + POLL_MS - 1.0, &[]));
+        assert!(entry.due(1000.0 + POLL_MS, &[]));
+        // 読めた: 古くなければ読まない（古さの決まりは芯の `outdated`）。
+        entry.failure = None;
+        entry.answer = Some(RunAnswer {
+            id: 1,
+            attempts: Vec::new(),
+        });
+        assert!(!entry.due(1000.0 + POLL_MS, &[]));
+    }
+}

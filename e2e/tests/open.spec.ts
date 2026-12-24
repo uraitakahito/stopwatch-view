@@ -47,6 +47,8 @@ test('run を押すと選び、URL の # に run= を書き、run の板を開�
   await page.mouse.click(x, y);
   await expect(body(page)).toHaveAttribute('data-selected', run);
   await expect.poll(() => new URL(page.url()).hash).toBe(`#view=timeline&run=${run}`);
+  // 押した後に指を動かさなくても、run を読んで job を出す（描き直しを待たない）。
   await expect(body(page)).toHaveAttribute('data-panel', 'ready');
+  await expect.poll(async () => Number(await body(page).getAttribute('data-panel-jobs'))).toBeGreaterThanOrEqual(2);
   expect(problems).toEqual([]);
 });

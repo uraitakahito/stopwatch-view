@@ -59,7 +59,8 @@ const noise = (id, k) => {
 /**
  * 試みの行 1 つの job（GetRun の Job の形）を、行の待ちと動いた区間から作る。job の数は run の id で決まる 2〜6 個。
  * 落ちた試みは 2 つ目の job が、取り消した試みは終わりの job が、その結果になる。走っている試みは終わりの job が動いている。
- * 2 度目からの試みは、初めの job を、前の試み（`first`）から引き継ぐ。job を聞いていない行は、job が無い。
+ * 2 度目からの試みは、初めの job を、1 度目の試み（`first`。無ければ無い）から引き継ぐ（1 度目に job が無ければ引き継がない）。
+ * job を聞いていない行は、job が無い。
  */
 function jobs(row, first) {
   const [, id, attempt, , , , status, conclusion, , waiting, running, end, known] = row;
@@ -68,8 +69,10 @@ function jobs(row, first) {
   const [waitFrom, waitTo] = waiting[0] ?? [row[8], row[8]];
   const runFrom = running[0]?.[0] ?? null;
   const last = end ?? now();
+  // 1 度目の試みは attempt が 1 なので、ここで呼び返しても、また引き継ぎには来ない。
+  const carried = attempt > 1 && first !== undefined && first[2] === 1 ? jobs(first)[0] : undefined;
   return JOB_NAMES.slice(0, count).map((name, k) => {
-    if (attempt > 1 && k === 0) return { ...jobs(first, first)[0], carriedOver: true };
+    if (k === 0 && carried !== undefined) return { ...carried, carriedOver: true };
     const job = { id: id * 10 + attempt * 100 + k, name, status, carriedOver: false, steps: [] };
     // まだ動いていない試み: みな、試みの待ちの初めから待っている。
     if (runFrom === null) {
@@ -167,7 +170,7 @@ const server = createServer((request, response) => {
     const attempts = data.rows.filter((row) => row[1] === Number(run[1]));
     if (attempts.length === 0) return error(response, 404, 'NotFound', 'その run は無い');
     return send(response, 200, {
-      attempts: attempts.map((row) => ({ ...timeline(row), jobs: jobs(row, attempts[0]) })),
+      attempts: attempts.map((row) => ({ ...timeline(row), jobs: jobs(row, attempts.find((a) => a[2] === 1)) })),
     });
   }
   return error(response, 404, 'NotFound', '無いパス');

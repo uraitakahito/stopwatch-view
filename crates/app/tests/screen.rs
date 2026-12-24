@@ -877,6 +877,22 @@ fn 読んだ_run_は控え_読めなかった_run_は開き直すと読み直す
     let app = first.state_mut();
     app.set_now((NOW + 1) as f64 * 1000.0);
     assert!(!app.requests().contains(&Request::Run { id: 201 }));
+    // 開いていて 15 秒たっても、帯の行と食い違わない終わった run は読み直さない。
+    let first = &mut first;
+    let pos = first
+        .state()
+        .layout()
+        .hits
+        .iter()
+        .find(|h| rows()[h.row].id == 201)
+        .unwrap()
+        .rect
+        .center();
+    click(first, pos);
+    let app = first.state_mut();
+    assert_eq!(app.selected(), Some(201));
+    app.set_now((NOW + 20) as f64 * 1000.0);
+    assert!(!app.requests().contains(&Request::Run { id: 201 }));
 
     let mut app = App::starting("#run=202", NOW as f64 * 1000.0, JST);
     let requests = app.requests();
@@ -892,9 +908,16 @@ fn 読んだ_run_は控え_読めなかった_run_は開き直すと読み直す
         r#"{"message":"その run は actions-stopwatch にありません"}"#.as_bytes(),
     );
     assert_eq!(app.status().panel, "error");
-    // 開いている間は、読み直さない。
-    app.set_now((NOW + 60) as f64 * 1000.0);
+    // 開いている間は、15 秒後に読み直す。
+    app.set_now((NOW + 14) as f64 * 1000.0);
     assert!(!app.requests().contains(&Request::Run { id: 202 }));
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    assert!(app.requests().contains(&Request::Run { id: 202 }));
+    app.answered(
+        &Request::Run { id: 202 },
+        404,
+        r#"{"message":"その run は actions-stopwatch にありません"}"#.as_bytes(),
+    );
     let mut harness = harness(app, 1600.0, 960.0);
     assert!(
         harness
@@ -909,4 +932,101 @@ fn 読んだ_run_は控え_読めなかった_run_は開き直すと読み直す
     let selected = harness.state().selected().unwrap();
     let app = harness.state_mut();
     assert!(app.requests().contains(&Request::Run { id: selected }));
+}
+
+#[test]
+fn run_を押すと_ほかに手を動かさなくても_描いた後に_run_を読みに行く() {
+    // ブラウザの入口（web.rs）と同じく、描いた後に求めた物（App::show）を集める。
+    let mut harness = Harness::builder()
+        .with_size(vec2(1600.0, 960.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut (App, Vec<Request>)| {
+                let more = state.0.show(ui);
+                state.1.extend(more);
+            },
+            (loaded(""), Vec::new()),
+        );
+    harness.run();
+    harness.state_mut().1.clear();
+    let (probe, id) = harness.state().0.layout().probe.unwrap();
+    harness.event(egui::Event::PointerMoved(probe));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: probe,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.step();
+    assert_eq!(harness.state().0.selected(), Some(id));
+    assert!(harness.state().1.contains(&Request::Run { id }));
+    let mut answer = run_answer();
+    answer.id = id;
+    harness.state_mut().0.answered(
+        &Request::Run { id },
+        200,
+        &serde_json::to_vec(&answer).unwrap(),
+    );
+    harness.run();
+    assert_eq!(harness.state().0.status().panel_jobs, 4);
+}
+
+#[test]
+fn 重ねた板の上では_ホイールと掴みと重ねた中身を下の帯の画面に渡さない() {
+    let mut harness = opened(1280.0, 800.0);
+    let window = harness.state().window();
+    let panel = harness.state().panel().unwrap().rect;
+    let inside = panel.center();
+    harness.event(egui::Event::PointerMoved(inside));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(30.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert_eq!(harness.state().window(), window);
+    // 板の上で掴んで動かしても、窓は動かない。
+    harness.event(egui::Event::PointerButton {
+        pos: inside,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    for dx in [20.0, 60.0, 120.0] {
+        harness.event(egui::Event::PointerMoved(inside + vec2(-dx, 0.0)));
+        harness.run();
+    }
+    harness.event(egui::Event::PointerButton {
+        pos: inside + vec2(-120.0, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert_eq!(harness.state().window(), window);
+    assert_eq!(harness.state().selected(), Some(201));
+    // 板の下に隠れた run に重ねても、その中身（題）を出さない。
+    let rows = rows();
+    let hidden = harness
+        .state()
+        .layout()
+        .hits
+        .iter()
+        .find(|h| {
+            panel.contains(h.rect.center())
+                && harness.state().layout().hit(h.rect.center()) == Some(h.row)
+        })
+        .map(|h| (h.rect.center(), rows[h.row].title.clone().unwrap()))
+        .unwrap();
+    harness.event(egui::Event::PointerMoved(hidden.0));
+    for _ in 0..5 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label(&hidden.1).is_none(), "{}", hidden.1);
 }

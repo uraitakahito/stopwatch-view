@@ -3,9 +3,11 @@
 //! - job の並び（[`job_order`]）: runner を待ち始めた時（無ければ動き出した時）の順。どちらも無い job は終わりに、id の順。
 //! - 初めに step を出す job（[`longest_job`]）: いちばん長く動いた job（引き継いだだけの job は、ほかに無い時だけ）。
 //! - step の並び（[`top_steps`]・[`step_order`]）: 長い順の上から n 個と、run の順（番号の順）。
+//! - 控えた答えが古いか（[`outdated`]）: 終わっていない試み・job をまだ聞いていない試みが在る、または、時間の帯の行の方が
+//!   試みが多いか、同じ試みを後に受け取っている（GitHub で流し直した）。
 //! - 板の時の幅（[`scale`]）: 試みの始まりから、終わり（走っていれば今）まで。引き継いだだけの job は入れない
 //!   （前の試みの時刻なので、入れると幅が前の試みまで延びる）。
-use crate::api::{AttemptDetail, JobRow, StepRow};
+use crate::api::{AttemptDetail, JobRow, RunAnswer, RunRow, StepRow};
 
 /// job が動いた秒（動き出してから、終わりか今まで）。動き出していなければ無い。
 pub fn job_seconds(job: &JobRow, now: i64) -> Option<i64> {
@@ -76,6 +78,24 @@ pub fn step_order(steps: &[StepRow]) -> Vec<usize> {
     let mut order: Vec<usize> = (0..steps.len()).collect();
     order.sort_by_key(|&k| steps[k].number);
     order
+}
+
+/// 控えた run の答え `answer` が古いか（読み直すか）。`rows` は、時間の帯の答えの、同じ run の行（試みごと）。
+/// 古いのは: 終わっていない試みか、job をまだ聞いていない試みが在る時と、行に、答えに無い試みか、答えの同じ試みより後に
+/// GitHub から受け取った（`seenAt` が新しい）試みが在る時。
+pub fn outdated(answer: &RunAnswer, rows: &[RunRow]) -> bool {
+    let open = answer
+        .attempts
+        .iter()
+        .any(|a| a.run.finished_at.is_none() || !a.run.jobs_known);
+    let newer = rows.iter().filter(|r| r.id == answer.id).any(|row| {
+        answer
+            .attempts
+            .iter()
+            .find(|a| a.run.attempt == row.attempt)
+            .is_none_or(|a| row.seen_at > a.run.seen_at)
+    });
+    open || newer
 }
 
 /// 板の時の幅（`from`・`to`。UNIX の秒）: 試みの始まりと、この試みの job の始まりの早い方から、試みの終わりと job の終わり
@@ -223,6 +243,37 @@ mod tests {
             },
             jobs,
         }
+    }
+
+    #[test]
+    fn 控えた答えは_終わっていない_job_を聞いていない_流し直した時に古い() {
+        let done = attempt(vec![job(6, Some(2), 3, Some(90))], Some(95));
+        let answer = RunAnswer {
+            id: 1,
+            attempts: vec![done.clone()],
+        };
+        let row = done.run.clone();
+        assert!(!outdated(&answer, &[]));
+        assert!(!outdated(&answer, std::slice::from_ref(&row)));
+        // ほかの run の行は見ない。
+        let mut other = row.clone();
+        other.id = 2;
+        other.attempt = 3;
+        assert!(!outdated(&answer, &[other]));
+        // 行の方が、試みが多い・同じ試みを後に受け取っている。
+        let mut rerun = row.clone();
+        rerun.attempt = 3;
+        assert!(outdated(&answer, &[row.clone(), rerun]));
+        let mut seen = row.clone();
+        seen.seen_at = at(200);
+        assert!(outdated(&answer, &[seen]));
+        // 終わっていない試み・job をまだ聞いていない試み。
+        let mut open = answer.clone();
+        open.attempts[0].run.finished_at = None;
+        assert!(outdated(&open, &[]));
+        let mut unknown = answer.clone();
+        unknown.attempts[0].run.jobs_known = false;
+        assert!(outdated(&unknown, &[]));
     }
 
     #[test]

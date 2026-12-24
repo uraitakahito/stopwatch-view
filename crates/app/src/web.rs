@@ -206,7 +206,13 @@ impl Shell {
                 fetch(request, self.inbox.clone(), ctx.clone());
             }
         }
-        self.app.ui(ui);
+        // 描く間に選び替えた run も、すぐ読む。
+        let more = self.app.show(ui);
+        if visible() {
+            for request in more {
+                fetch(request, self.inbox.clone(), ctx.clone());
+            }
+        }
         if let Some(url) = self.app.take_open() {
             open_tab(&url);
         }
