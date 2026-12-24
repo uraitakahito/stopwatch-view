@@ -20,7 +20,7 @@ ci/build-web.sh   # 画面を WebAssembly にして、サーバーが埋め込�
 STOPWATCH_VIEW_LISTEN=127.0.0.1:18820 cargo run --bin stopwatch-view-server
 ```
 
-ブラウザで `http://127.0.0.1:18820/` を開くと、名と「作りかけ」の字が出ます。止めるのは Ctrl-C です。
+ブラウザで `http://127.0.0.1:18820/` を開くと、今に終わる 6 時間の時間の帯が出ます（[画面](screen.md)）。止めるのは Ctrl-C です。
 
 `ci/build-web.sh` を流さずに起こすと、画面の代わりの物が埋め込まれ、ブラウザには「画面を起こせません」の字が出ます。`/healthz` の `web` の欄で、どちらかが分かります（`built` か `placeholder`）。
 

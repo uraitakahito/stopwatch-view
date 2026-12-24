@@ -34,8 +34,8 @@ pub fn nearest_rank(sorted: &[i64], p: u32) -> Option<i64> {
     sorted.get(rank.max(1) - 1).copied()
 }
 
-/// 落ちた試みか。
-fn failed(conclusion: Option<&str>) -> bool {
+/// 落ちた試みか（`conclusion` が `failure`・`timed_out`・`startup_failure`）。
+pub fn failed(conclusion: Option<&str>) -> bool {
     matches!(
         conclusion,
         Some("failure" | "timed_out" | "startup_failure")

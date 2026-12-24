@@ -14,12 +14,12 @@ env:
   GITLEAKS_SHA256: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
 # action は commit の SHA で固定する（tag は後から中身が替わりうる）。
 jobs:
-  # PR が文書（root の README.md と docs/ の下）だけを変えたかを見る。そうなら、重い job（web・image・advisories）を
+  # PR が文書（root の README.md と docs/ の下）だけを変えたかを見る。そうなら、重い job（web・e2e・image・advisories）を
   # 飛ばす。飛ばした job は「skipped」と出て、main を守る ruleset の必須の check は通った扱いになる
   # （workflow ごと path で絞ると、check が出ないまま待ちになり、merge できない）。
   # 飛ばさない物: job test（字の見張りを持つ）と、docs.yml の job docs（本を作る）。
   # 流す物の表は、本の「開発」の「CI が流す job」（docs/src/development.md）。
-  # PR でない時（main への push・週の回）は false を出す。この job が落ちた時は、下の 3 つは飛ばさずに流れる
+  # PR でない時（main への push・週の回）は false を出す。この job が落ちた時は、下の 4 つは飛ばさずに流れる
   # （出力が true の時だけ飛ばす。`!cancelled()` は、needs の job が落ちても条件を見させるため）。
   changes:
     runs-on: ubuntu-latest
@@ -132,6 +132,60 @@ jobs:
       - run: cargo test --locked -p stopwatch-view
         env:
           STOPWATCH_VIEW_EXPECT_WEB: built
+  e2e:
+    needs: changes
+    # 文書だけの PR では飛ばす（job changes）。job changes が落ちた時は、飛ばさない。
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    # stopwatch-view の画面を、偽の actions-stopwatch（e2e/stub.mjs）を相手に、本物のブラウザ（Chromium）で見る（e2e/ の Playwright の試験）。
+    # 動かす環境（Apple silicon）と同じ CPU の種類（arm64）で流す。
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rust-toolchain.toml の版と、wasm32-unknown-unknown の target が入る。
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      # wasm-bindgen の CLI（job web と同じ。この runner の target は aarch64-unknown-linux-gnu）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/stopwatch-view-wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-web.sh') }}
+      - name: 画面を WebAssembly にして、server が埋め込む置き場に置く
+        run: ci/build-web.sh
+      - name: 試験が起こす stopwatch-view（画面を埋め込んだ物）を作る
+        run: cargo build --locked --bin stopwatch-view-server
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: e2e/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: e2e/.node-version
+          cache: pnpm
+          cache-dependency-path: e2e/pnpm-lock.yaml
+      - name: Node の依存を、lock のとおりに入れる
+        working-directory: e2e
+        run: pnpm install --frozen-lockfile
+      - name: Chromium の cache（版は lock の Playwright の版で決まる）
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/pnpm-lock.yaml') }}
+      - name: Chromium と、それが要る library を入れる
+        working-directory: e2e
+        run: pnpm exec playwright install --with-deps --only-shell chromium
+      - name: 画面の試験（開く・console と CSP・canvas・/healthz・run を選ぶと URL の # に書く・読み直せない時）
+        working-directory: e2e
+        run: STOPWATCH_VIEW_E2E_SERVER=../target/debug/stopwatch-view-server pnpm test
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+          retention-days: 7
+          if-no-files-found: ignore
   image:
     needs: changes
     # 文書だけの PR では飛ばす（job changes）。job changes が落ちた時は、飛ばさない。

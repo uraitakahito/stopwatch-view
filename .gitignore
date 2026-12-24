@@ -1,5 +1,9 @@
 /target
 /docs/book
+# 画面のブラウザの試験（e2e/）が作る物。
+/e2e/node_modules
+/e2e/test-results
+/e2e/playwright-report
 # build した画面（wasm と、それを読む JavaScript。ci/build-web.sh が置く）。
 /crates/server/web/
 # 定義から作る時の作業の folder（ci/gen.sh）。

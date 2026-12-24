@@ -1,0 +1,811 @@
+//! 時間の帯の画面（A）の置き方。答えの行・窓・今・画面の大きさから、光の段が描く物（[`Scene`]）と、egui が上に描く字
+//! （[`Text`]）と、当たりの四角（[`Hit`]）を作る純な関数（[`layout`]）。egui の `Context` を使わないので、native の試験が
+//! そのまま呼べる。決まりの数（段・目盛り・待ちの札・窓の数）は芯（[`stopwatch_view_core::timeline`]）に在る。
+//!
+//! - 上の段: 名・見方の札（帯／移り。移りは次の版まで押せない）・期間の字・絞りの札（今は飾り）。
+//! - 4 つの数の板: 窓の run の数・待ちの遅い 1 割（p90）・いちばん長い待ち（と、長い待ちの本数。押すと順に窓を寄せる）・落ちた数。
+//! - 帯の板: repo ごとに 1 行。左に名と本数、右に段を重ねた帯。上と下に時刻の字、板の上・帯の下に時の線。
+//! - 下の 8 日の帯: 1 時間ごとの run の数と、今の窓の囲み（掴んで窓を動かす）。
+//! - 幅が [`LAPTOP`] 点以下なら、数の板を低くし、名の列を狭める。
+use std::collections::HashMap;
+
+use egui::{Align2, Color32, Pos2, Rect, pos2, vec2};
+use stopwatch_view_core::api::RunRow;
+use stopwatch_view_core::timeline::{
+    BADGE_SECONDS, CAP_SECONDS, MAX_LANES, Summary, Times, WASH_SECONDS, Window, clusters,
+    duration_text, estimate_width, lanes, local, marks, merge_badges, summarize, ticks, times,
+};
+use stopwatch_view_core::trends::failed;
+
+use crate::scene::{Area, Instance, Kind, Panel, Scene};
+use crate::theme;
+
+/// この幅（点）以下は、狭い画面の置き方。
+pub const LAPTOP: f32 = 1300.0;
+
+/// 長い待ちの札の字の大きさ（点）。札の幅は、この大きさで字の幅を見積もり、前後の余白を足した物
+/// （[`badge_width`]。まとめた札の右の端より左に始まる札は、まとめる）。
+const BADGE_SIZE: f32 = 11.0;
+const BADGE_PAD: f32 = 6.0;
+
+/// 太い時の線の間の、いちばん狭い幅（点）。
+const TICK_GAP: f32 = 120.0;
+
+/// 帯の太さの上限（点）と、段の間に占める割合。
+const BAR: f32 = 11.0;
+const LANE_FILL: f32 = 0.6;
+
+/// 段の間の上限（点。段の少ない行で、帯が離れすぎない）。
+const MAX_PITCH: f32 = 24.0;
+
+/// 新しい run の、出てくる間の濃さ（0.4 秒を 4 つに分ける）と、輪の濃さ。
+const FADE: [f32; 4] = [0.0, 0.35, 0.75, 1.0];
+const HALO: [f32; 4] = [0.0, 0.7, 0.25, 0.0];
+
+/// 字 1 つ（egui が描く）。
+#[derive(Clone, Debug, PartialEq)]
+pub struct Text {
+    pub pos: Pos2,
+    /// `pos` が字のどこか。
+    pub align: Align2,
+    pub text: String,
+    pub size: f32,
+    pub color: Color32,
+    /// 字の後ろの色（長い待ちの札。帯の上でも読めるように）。
+    pub back: Option<Color32>,
+}
+
+/// run の当たりの四角。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Hit {
+    pub rect: Rect,
+    /// 答えの行の番号。
+    pub row: usize,
+}
+
+/// 画面に描く物の入力。
+#[derive(Clone, Copy, Debug)]
+pub struct Input<'a> {
+    /// 答えの行（窓の外の行も入っていてよい）。
+    pub rows: &'a [RunRow],
+    /// 行に出す repo（名の順）。
+    pub repos: &'a [String],
+    pub window: Window,
+    /// 今（UNIX の秒）。
+    pub now: i64,
+    /// その地の時刻の、UTC から東への秒。
+    pub offset: i64,
+    pub selected: Option<i64>,
+    /// 出てきている途中の run（(id, 試み) → 0〜1 の進み）。
+    pub appearing: &'a HashMap<(i64, u32), f32>,
+    /// 8 日の帯の期間と、1 時間ごとの数。
+    pub overview: Option<(Window, &'a [u32])>,
+    /// 答えを、行の上限で切ったか。
+    pub truncated: bool,
+    /// 読んでいる・読めなかった訳（答えが無い時に出す）。
+    pub loading: bool,
+    pub failure: Option<&'a str>,
+    /// 前の答えは在るが、読み直せていない時の、最後に読めた時刻（UNIX の秒）。
+    pub stale_since: Option<i64>,
+}
+
+/// 置いた結果。
+#[derive(Clone, Debug)]
+pub struct Layout {
+    pub scene: Scene,
+    pub texts: Vec<Text>,
+    /// 後ろの物ほど上に描いた。
+    pub hits: Vec<Hit>,
+    /// 帯を描く所（x が時刻に当たる）。
+    pub lanes: Rect,
+    /// 帯の板（掴んで動かす・寄せる所）。
+    pub panel: Rect,
+    /// 8 日の帯の、数を描く所（x が時刻に当たる）と、その期間。
+    pub overview: Rect,
+    pub overview_window: Option<Window>,
+    /// 長い待ちの数の板（押すと、順に窓を寄せる）と、移りの札（次の版まで押せない）。
+    pub long_card: Rect,
+    pub next_tab: Rect,
+    pub summary: Summary,
+    /// 帯の板に描いた run の数（段の上限で描かなかった物を除く）。
+    pub drawn: usize,
+    /// 押すと必ずその run に当たる点（その run の id）。ブラウザの試験が押す。
+    pub probe: Option<(Pos2, i64)>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            scene: Scene::default(),
+            texts: Vec::new(),
+            hits: Vec::new(),
+            lanes: Rect::NOTHING,
+            panel: Rect::NOTHING,
+            overview: Rect::NOTHING,
+            overview_window: None,
+            long_card: Rect::NOTHING,
+            next_tab: Rect::NOTHING,
+            summary: Summary::default(),
+            drawn: 0,
+            probe: None,
+        }
+    }
+}
+
+impl Layout {
+    /// 点 `pos` の上の、いちばん上に描いた run の行の番号。
+    pub fn hit(&self, pos: Pos2) -> Option<usize> {
+        self.hits
+            .iter()
+            .rev()
+            .find(|h| h.rect.contains(pos))
+            .map(|h| h.row)
+    }
+
+    /// 帯の所の x を時刻（UNIX の秒）にする。
+    pub fn time_at(&self, x: f32, window: Window) -> i64 {
+        let at = ((x - self.lanes.min.x) / self.lanes.width().max(1.0)) as f64;
+        window.from + (window.seconds() as f64 * at).round() as i64
+    }
+}
+
+/// 色（gamma の値）の、取り消しの灰色。
+const GREY: [f32; 3] = [0.55, 0.6, 0.68];
+
+/// 札の後ろの色。
+const BADGE_BACK: Color32 = Color32::from_rgba_premultiplied(8, 11, 18, 210);
+
+fn text(pos: Pos2, align: Align2, text: impl Into<String>, size: f32, color: Color32) -> Text {
+    Text {
+        pos,
+        align,
+        text: text.into(),
+        size,
+        color,
+        back: None,
+    }
+}
+
+/// 窓の長さの字（`6 時間`・`45 分`・`2 日`・`1 時間 30 分`）。
+pub fn span_text(seconds: i64) -> String {
+    let m = (seconds + 30) / 60;
+    match (m / 1440, m % 1440 / 60, m % 60) {
+        (d, 0, 0) if d > 0 => format!("{d} 日"),
+        (0, h, 0) if h > 0 => format!("{h} 時間"),
+        (0, 0, m) => format!("{m} 分"),
+        (d, h, m) => {
+            let h = d * 24 + h;
+            if m == 0 {
+                format!("{h} 時間")
+            } else {
+                format!("{h} 時間 {m} 分")
+            }
+        }
+    }
+}
+
+/// その地の時刻の `MM-DD HH:MM`。
+fn stamp(seconds: i64, offset: i64) -> String {
+    local(seconds, offset).map_or_else(String::new, |(mo, d, h, mi)| {
+        format!("{mo:02}-{d:02} {h:02}:{mi:02}")
+    })
+}
+
+/// 時差の字（`UTC+9`・`UTC−3:30`・`UTC`）。
+pub fn offset_text(offset: i64) -> String {
+    let m = offset / 60;
+    if m == 0 {
+        return "UTC".to_owned();
+    }
+    let sign = if m > 0 { "+" } else { "−" };
+    let (h, mm) = (m.abs() / 60, m.abs() % 60);
+    if mm == 0 {
+        format!("UTC{sign}{h}")
+    } else {
+        format!("UTC{sign}{h}:{mm:02}")
+    }
+}
+
+/// 結果の字。
+pub fn result_text(row: &RunRow) -> &'static str {
+    match (row.conclusion.as_deref(), row.status.as_str()) {
+        (Some("success"), _) => "成功",
+        (Some("failure"), _) => "失敗",
+        (Some("timed_out"), _) => "時間切れ",
+        (Some("startup_failure"), _) => "起こせず",
+        (Some("cancelled"), _) => "取り消し",
+        (Some("skipped"), _) => "飛ばした",
+        (Some(_), _) => "終わった",
+        (None, "queued" | "waiting" | "pending" | "requested") => "待っている",
+        (None, _) => "走っている",
+    }
+}
+
+/// 読み直せていない時の字（`読めていない（最後に読めたのは 15:42）`。その地の時刻）。
+pub fn stale_text(at: i64, offset: i64) -> String {
+    let time = local(at, offset).map_or_else(String::new, |(_, _, h, m)| format!("{h:02}:{m:02}"));
+    format!("読めていない（最後に読めたのは {time}）")
+}
+
+/// 長い待ちの札の幅（点）: 字の幅の見積もりと、前後の余白。
+pub fn badge_width(count: usize, longest: i64) -> f32 {
+    estimate_width(&badge_text(count, longest), BADGE_SIZE) + BADGE_PAD
+}
+
+/// 長い待ちの札の字（`! 2分38秒`・`! ×3 ・ いちばん長い 2分38秒`）。
+pub fn badge_text(count: usize, longest: i64) -> String {
+    if count == 1 {
+        format!("! {}", duration_text(longest))
+    } else {
+        format!("! ×{count} ・ いちばん長い {}", duration_text(longest))
+    }
+}
+
+/// 画面 `screen` に置く。
+pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
+    let mut out = Layout::default();
+    let (w, h) = (screen.width(), screen.height());
+    let laptop = w <= LAPTOP;
+    let o = screen.min;
+    let at = |x: f32, y: f32| pos2(o.x + x, o.y + y);
+    let window = input.window;
+    out.summary = summarize(input.rows, window, input.now);
+
+    // ---- 上の段 ----
+    out.texts.push(text(
+        at(28.0, 35.0),
+        Align2::LEFT_CENTER,
+        stopwatch_view_core::NAME,
+        20.0,
+        theme::FG,
+    ));
+    for (k, label) in ["帯", "移り"].into_iter().enumerate() {
+        let rect = Rect::from_min_size(at(230.0 + 86.0 * k as f32, 18.0), vec2(80.0, 34.0));
+        out.scene.panels.push(Panel { rect, round: 17.0 });
+        let on = k == 0;
+        if on {
+            let line = Rect::from_min_size(rect.min + vec2(16.0, 30.0), vec2(48.0, 2.5));
+            out.scene
+                .instances
+                .push(Instance::shape(Kind::Bar, line, 1.2, theme::RUN, 1.0, 1.6));
+        } else {
+            out.next_tab = rect;
+        }
+        let color = if on { theme::FG } else { theme::MUTE };
+        out.texts.push(text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            14.0,
+            color,
+        ));
+    }
+    let local_from = stamp(window.from, input.offset);
+    let local_to = stamp(window.to, input.offset);
+    // 同じ日なら、終わりは時刻だけ。
+    let to_text = if local_from.get(..5) == local_to.get(..5) {
+        local_to.get(6..).unwrap_or_default().to_owned()
+    } else {
+        local_to
+    };
+    let mut period = format!(
+        "{} repo ・ {local_from}〜{to_text}（{}）",
+        input.repos.len(),
+        offset_text(input.offset)
+    );
+    if input.truncated {
+        period.push_str(" ・ 行の上限で切った（終わりの側が欠けている）");
+    }
+    out.texts.push(text(
+        at(420.0, 35.0),
+        Align2::LEFT_CENTER,
+        period,
+        13.0,
+        theme::MUTE,
+    ));
+    if let Some(at_seconds) = input.stale_since {
+        out.texts.push(text(
+            at(420.0, 58.0),
+            Align2::LEFT_CENTER,
+            stale_text(at_seconds, input.offset),
+            11.0,
+            theme::AMBER,
+        ));
+    }
+    let mut cx = w - 28.0;
+    for chip in ["結果: すべて", "workflow: すべて", "repo: すべて"] {
+        let cw = chip.chars().count() as f32 * 13.0 + 28.0;
+        cx -= cw;
+        let rect = Rect::from_min_size(at(cx, 20.0), vec2(cw - 8.0, 30.0));
+        out.scene.panels.push(Panel { rect, round: 15.0 });
+        out.texts.push(text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            chip,
+            12.0,
+            theme::MUTE,
+        ));
+        cx -= 4.0;
+    }
+
+    // ---- 4 つの数の板 ----
+    let main_w = w - 48.0;
+    let card_h = if laptop { 64.0 } else { 74.0 };
+    let value_size = if laptop { 22.0 } else { 26.0 };
+    let s = &out.summary;
+    let wait_text = |v: Option<i64>| v.map_or_else(|| "—".to_owned(), duration_text);
+    let cards = [
+        (
+            format!("この {}の run", span_text(window.seconds())),
+            s.runs.to_string(),
+            theme::FG,
+        ),
+        (
+            "待ちの遅い 1 割（p90）".to_owned(),
+            wait_text(s.p90_wait),
+            theme::AMBER,
+        ),
+        (
+            "いちばん長い待ち".to_owned(),
+            wait_text(s.max_wait),
+            theme::AMBER,
+        ),
+        (
+            "落ちた".to_owned(),
+            format!("{} 本", s.failures),
+            theme::RED,
+        ),
+    ];
+    let cw = main_w / 4.0;
+    for (k, (label, value, color)) in cards.into_iter().enumerate() {
+        let rect = Rect::from_min_size(
+            at(24.0 + cw * k as f32 + 5.0, 72.0),
+            vec2(cw - 10.0, card_h),
+        );
+        out.scene.panels.push(Panel { rect, round: 14.0 });
+        out.texts.push(text(
+            rect.min + vec2(19.0, 20.0),
+            Align2::LEFT_CENTER,
+            label,
+            12.0,
+            theme::MUTE,
+        ));
+        out.texts.push(text(
+            rect.min + vec2(19.0, card_h - 26.0),
+            Align2::LEFT_CENTER,
+            value,
+            value_size,
+            color,
+        ));
+        if k == 2 {
+            out.long_card = rect;
+            let n = s.long_waits.len();
+            let note = if n == 0 {
+                "長い待ち（1 分以上）は無い".to_owned()
+            } else {
+                format!("長い待ち {n} 本 →")
+            };
+            let color = if n == 0 { theme::MUTE } else { theme::AMBER };
+            out.texts.push(text(
+                pos2(rect.max.x - 16.0, rect.max.y - 22.0),
+                Align2::RIGHT_CENTER,
+                note,
+                12.0,
+                color,
+            ));
+        }
+    }
+
+    // ---- 帯の板 ----
+    let py = 72.0 + card_h + 14.0;
+    let ph = (h - py - 90.0 - 22.0).max(160.0);
+    let panel = Rect::from_min_size(at(24.0, py), vec2(main_w, ph));
+    out.panel = panel;
+    out.scene.panels.push(Panel {
+        rect: panel,
+        round: 20.0,
+    });
+    let name_col = if laptop { 120.0 } else { 150.0 };
+    let lx = panel.min.x + name_col;
+    let lw = (panel.width() - name_col - 24.0).max(10.0);
+    let top = panel.min.y + 40.0;
+    let avail = panel.height() - 64.0;
+    out.lanes = Rect::from_min_size(pos2(lx, top), vec2(lw, avail));
+    let span = window.seconds().max(1) as f32;
+    let x_of = |t: i64| lx + lw * ((t - window.from) as f32 / span);
+    let right = lx + lw;
+
+    // 時の線（板の上・帯の下）と、上と下の時刻の字。
+    let step = ticks(window.seconds(), lw, TICK_GAP);
+    let majors = marks(window, step.major, input.offset);
+    for t in marks(window, step.minor, input.offset) {
+        if (t + input.offset).rem_euclid(step.major) == 0 {
+            continue;
+        }
+        let x = x_of(t);
+        out.scene.instances.push(Instance::segment(
+            pos2(x, top - 4.0),
+            pos2(x, top + avail + 4.0),
+            1.0,
+            [1.0; 3],
+            0.07,
+            1.0,
+        ));
+    }
+    for &t in &majors {
+        let x = x_of(t);
+        out.scene.instances.push(Instance::segment(
+            pos2(x, top - 6.0),
+            pos2(x, top + avail + 6.0),
+            1.0,
+            [1.0; 3],
+            0.16,
+            1.0,
+        ));
+        let label = local(t, input.offset).map_or_else(String::new, |(mo, d, hh, mm)| {
+            if step.major >= 86_400 || (hh, mm) == (0, 0) {
+                format!("{mo:02}-{d:02}")
+            } else {
+                format!("{hh:02}:{mm:02}")
+            }
+        });
+        for y in [top - 16.0, top + avail + 16.0] {
+            out.texts.push(text(
+                pos2(x, y),
+                Align2::CENTER_CENTER,
+                label.clone(),
+                11.0,
+                theme::MUTE,
+            ));
+        }
+    }
+
+    // 窓に重なる試みを、repo ごとに。
+    let visible: Vec<(usize, Times)> = input
+        .rows
+        .iter()
+        .enumerate()
+        .map(|(k, row)| (k, times(row, input.now)))
+        .filter(|(_, t)| t.end > window.from && t.start < window.to)
+        .collect();
+    let mut groups: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (v, (k, _)) in visible.iter().enumerate() {
+        groups
+            .entry(input.rows[*k].repo.as_str())
+            .or_default()
+            .push(v);
+    }
+    let placed: Vec<Vec<Option<usize>>> = input
+        .repos
+        .iter()
+        .map(|repo| {
+            let members = groups.get(repo.as_str()).map_or(&[][..], Vec::as_slice);
+            let spans: Vec<(i64, i64)> = members
+                .iter()
+                .map(|&v| (visible[v].1.start, visible[v].1.end))
+                .collect();
+            lanes(&spans, MAX_LANES)
+        })
+        .collect();
+    let used: Vec<usize> = placed
+        .iter()
+        .map(|p| p.iter().flatten().map(|l| l + 1).max().unwrap_or(0))
+        .collect();
+    let weights: Vec<f32> = used
+        .iter()
+        .map(|&n| {
+            if n == 0 {
+                1.0
+            } else {
+                n.clamp(2, MAX_LANES) as f32
+            }
+        })
+        .collect();
+    let total: f32 = weights.iter().sum::<f32>().max(1.0);
+
+    let mut ry = top;
+    for (r, repo) in input.repos.iter().enumerate() {
+        let members = groups.get(repo.as_str()).map_or(&[][..], Vec::as_slice);
+        let lh = avail * weights[r] / total;
+        let nl = weights[r];
+        let pitch = ((lh - 8.0) / nl).clamp(1.0, MAX_PITCH);
+        let bh = (pitch * LANE_FILL).clamp(3.0, BAR);
+        // 段の塊を、行の縦の真ん中に置く。
+        let block = pitch * nl;
+        let y0 = ry + (lh - block) / 2.0;
+        let lane_y = |lane: usize| y0 + pitch * lane as f32 + (pitch - bh) / 2.0;
+        let name = repo.rsplit('/').next().unwrap_or(repo);
+        out.texts.push(text(
+            pos2(panel.min.x + 22.0, ry + lh / 2.0 - 7.0),
+            Align2::LEFT_CENTER,
+            name,
+            13.0,
+            theme::FG,
+        ));
+        out.texts.push(text(
+            pos2(panel.min.x + 22.0, ry + lh / 2.0 + 10.0),
+            Align2::LEFT_CENTER,
+            format!("{} 本", members.len()),
+            10.0,
+            theme::MUTE,
+        ));
+
+        let mut badges: Vec<(f32, i64)> = Vec::new();
+        let mut badge_y: Vec<f32> = Vec::new();
+        let mut over: Vec<(f32, f32)> = Vec::new();
+        for (m, &v) in members.iter().enumerate() {
+            let (k, t) = (&visible[v].0, &visible[v].1);
+            let row = &input.rows[*k];
+            let lane = placed[r][m];
+            let wait = t.wait.unwrap_or(0);
+            // 30 秒以上の待ちは、行の地に、その間だけ淡い色を敷く（段に置かない試みの物も）。
+            if wait >= WASH_SECONDS {
+                for &(a, b) in &t.waits {
+                    let (xa, xb) = (x_of(a).max(lx), x_of(b).min(right));
+                    if xb < lx || xa > right {
+                        continue;
+                    }
+                    let mid = (xa + xb) / 2.0;
+                    let half = ((xb - xa) / 2.0).max(4.0);
+                    wash(
+                        &mut out.scene,
+                        mid - half,
+                        mid + half,
+                        ry + 2.0,
+                        ry + lh - 2.0,
+                    );
+                }
+            }
+            let x_start = x_of(t.front.map_or(t.start, |f| f.0)).max(lx);
+            let Some(lane) = lane else {
+                over.push((x_of(t.start).max(lx), x_of(t.end).min(right)));
+                if wait >= BADGE_SECONDS {
+                    badges.push((x_start, wait));
+                    badge_y.push(lane_y(0));
+                }
+                continue;
+            };
+            let y = lane_y(lane);
+            if wait >= BADGE_SECONDS {
+                badges.push((x_start, wait));
+                badge_y.push(y);
+            }
+            let progress = input
+                .appearing
+                .get(&(row.id, row.attempt))
+                .copied()
+                .unwrap_or(1.0);
+            let stage = ((progress * 4.0) as usize).min(3);
+            let alpha = FADE[stage];
+            // 帯の長さは、時間の幅と太さの大きい方（短い run は丸い点。どの倍率でも潰れた楕円にしない）。
+            let x0 = x_of(t.start).max(lx).min(right - bh);
+            let x1 = x_of(t.end).min(right);
+            let width = (x1 - x0).max(bh);
+            let tube = Rect::from_min_size(pos2(x0, y), vec2(width, bh));
+            let (kind, color, emit) = if failed(row.conclusion.as_deref()) {
+                (Kind::Fail, theme::FAIL, 1.3)
+            } else if row.conclusion.as_deref() == Some("cancelled") {
+                (Kind::Bar, GREY, 0.8)
+            } else {
+                (Kind::Bar, theme::RUN, 1.15)
+            };
+            out.scene
+                .instances
+                .push(Instance::shape(kind, tube, bh / 2.0, color, alpha, emit));
+            // 待ち（job を聞いていない試みは描かない）: 帯の前に縞。太さより短ければ、8 秒以上の時だけ左に小さな印。
+            if let Some((a, b)) = t.front {
+                let (wa, wb) = (x_of(a).max(lx), x_of(b).min(right));
+                if wb - wa >= bh {
+                    let rect = Rect::from_min_max(pos2(wa, y), pos2(wb, y + bh));
+                    out.scene.instances.push(Instance::shape(
+                        Kind::Wait,
+                        rect,
+                        bh / 2.0,
+                        theme::WAIT,
+                        alpha,
+                        1.0,
+                    ));
+                } else if b - a >= CAP_SECONDS {
+                    let cap =
+                        Rect::from_min_size(pos2(x0 - 2.0, y + bh * 0.15), vec2(3.0, bh * 0.7));
+                    out.scene.instances.push(Instance::shape(
+                        Kind::Bar,
+                        cap,
+                        1.5,
+                        theme::WAIT,
+                        alpha,
+                        1.0,
+                    ));
+                }
+            }
+            // 走っている run は、今の端を少し明るく。
+            if t.running {
+                let r = bh * 0.35;
+                let dot = Rect::from_center_size(
+                    pos2(x0 + width - bh / 2.0, y + bh / 2.0),
+                    vec2(2.0 * r, 2.0 * r),
+                );
+                out.scene.instances.push(Instance::shape(
+                    Kind::Dot,
+                    dot,
+                    r,
+                    theme::RUN,
+                    alpha,
+                    2.2,
+                ));
+            }
+            if HALO[stage] > 0.0 {
+                let ring = Rect::from_center_size(
+                    pos2(x0 + width, y + bh / 2.0),
+                    vec2(bh * 2.2, bh * 2.2),
+                );
+                out.scene.instances.push(Instance::shape(
+                    Kind::Ring,
+                    ring,
+                    bh * 1.1,
+                    theme::RUN,
+                    HALO[stage],
+                    1.2,
+                ));
+            }
+            // 落ちた run には「×」（色だけで分けない）。
+            if kind == Kind::Fail {
+                out.texts.push(text(
+                    pos2(x0 + width + 4.0, y + bh / 2.0),
+                    Align2::LEFT_CENTER,
+                    "×",
+                    bh + 3.0,
+                    theme::RED,
+                ));
+            }
+            if input.selected == Some(row.id) {
+                out.scene.instances.push(Instance::shape(
+                    Kind::Ring,
+                    tube.expand(3.0),
+                    bh / 2.0 + 3.0,
+                    [1.0; 3],
+                    0.9,
+                    1.0,
+                ));
+            }
+            out.hits.push(Hit {
+                rect: tube.expand(2.0),
+                row: *k,
+            });
+            out.drawn += 1;
+        }
+
+        // 段に置けなかった試みの数を、その時の所の右に「+N」。
+        let starts: Vec<f32> = over.iter().map(|o| o.0).collect();
+        for group in clusters(&starts, 40.0) {
+            let end = group.iter().map(|&g| over[g].1).fold(lx, f32::max);
+            let x = (end + 6.0).min(right - 24.0);
+            out.texts.push(text(
+                pos2(x, lane_y(MAX_LANES - 1) + bh / 2.0),
+                Align2::LEFT_CENTER,
+                format!("+{}", group.len()),
+                10.0,
+                theme::FG,
+            ));
+        }
+        // 1 分以上の待ちは「!」と長さの札（まとめた札の右の端より左に始まる札は、1 つにまとめる）。
+        for badge in merge_badges(&badges, badge_width) {
+            let x = badge.x.clamp(lx, right - 40.0);
+            out.texts.push(Text {
+                back: Some(BADGE_BACK),
+                ..text(
+                    pos2(x, badge_y[badge.index] - 1.0),
+                    Align2::LEFT_BOTTOM,
+                    badge_text(badge.count, badge.longest),
+                    BADGE_SIZE,
+                    theme::AMBER,
+                )
+            });
+        }
+
+        ry += lh;
+        if r + 1 < input.repos.len() {
+            out.scene.instances.push(Instance::segment(
+                pos2(panel.min.x + 16.0, ry),
+                pos2(panel.max.x - 16.0, ry),
+                1.0,
+                [1.0; 3],
+                0.05,
+                1.0,
+            ));
+        }
+    }
+    if input.repos.is_empty() || visible.is_empty() {
+        let (message, color) = match (input.failure, input.loading) {
+            (Some(why), _) => (format!("読めません: {why}"), theme::RED),
+            (None, true) => ("読んでいます…".to_owned(), theme::MUTE),
+            (None, false) => ("この窓に run はありません".to_owned(), theme::MUTE),
+        };
+        out.texts.push(text(
+            out.lanes.center(),
+            Align2::CENTER_CENTER,
+            message,
+            14.0,
+            color,
+        ));
+    }
+
+    // 押すと必ずその run に当たる点（上に重なる run の無い、初めの物）。
+    out.probe = out.hits.iter().find_map(|h| {
+        let c = h.rect.center();
+        (out.hit(c) == Some(h.row)).then(|| (c, input.rows[h.row].id))
+    });
+
+    // ---- 下の 8 日の帯 ----
+    let oy = panel.max.y + 14.0;
+    let strip = Rect::from_min_size(pos2(panel.min.x, oy), vec2(main_w, 78.0));
+    out.scene.panels.push(Panel {
+        rect: strip,
+        round: 14.0,
+    });
+    out.texts.push(text(
+        strip.min + vec2(20.0, 15.0),
+        Align2::LEFT_CENTER,
+        "8 日（掴んで時の窓を動かす）",
+        11.0,
+        theme::MUTE,
+    ));
+    let bars = Rect::from_min_max(strip.min + vec2(20.0, 28.0), strip.max - vec2(20.0, 6.0));
+    out.overview = bars;
+    if let Some((range, counts)) = input.overview {
+        out.overview_window = Some(range);
+        let ospan = range.seconds().max(1) as f32;
+        let ox = |t: i64| bars.min.x + bars.width() * ((t - range.from) as f32 / ospan);
+        let most = counts.iter().copied().max().unwrap_or(0).max(1) as f32;
+        let bw = bars.width() / counts.len().max(1) as f32;
+        let bin = range.seconds() / counts.len().max(1) as i64;
+        for (k, &c) in counts.iter().enumerate() {
+            if c == 0 {
+                continue;
+            }
+            let t0 = range.from + bin * k as i64;
+            let inside = t0 + bin > window.from && t0 < window.to;
+            let bh = (bars.height() - 4.0) * c as f32 / most;
+            let rect = Rect::from_min_size(
+                pos2(bars.min.x + bw * k as f32, bars.max.y - bh),
+                vec2((bw - 0.8).max(1.0), bh),
+            );
+            let (color, alpha, emit) = if inside {
+                (theme::RUN, 1.0, 1.0)
+            } else {
+                ([0.5, 0.55, 0.65], 0.35, 0.6)
+            };
+            out.scene
+                .instances
+                .push(Instance::shape(Kind::Bar, rect, 0.0, color, alpha, emit));
+        }
+        let (a, b) = (
+            ox(window.from).clamp(bars.min.x, bars.max.x),
+            ox(window.to).clamp(bars.min.x, bars.max.x),
+        );
+        let mid = (a + b) / 2.0;
+        let half = ((b - a) / 2.0).max(3.0);
+        let frame = Rect::from_min_max(
+            pos2(mid - half - 1.0, bars.min.y - 2.0),
+            pos2(mid + half + 1.0, bars.max.y + 2.0),
+        );
+        out.scene.instances.push(Instance::shape(
+            Kind::Ring,
+            frame,
+            5.0,
+            theme::RUN,
+            0.9,
+            1.0,
+        ));
+    }
+    out
+}
+
+/// 行の地に、淡い琥珀色を敷く（面。形より下に描く）。
+fn wash(scene: &mut Scene, x0: f32, x1: f32, y0: f32, y1: f32) {
+    let [r, g, b] = theme::WAIT;
+    scene.areas.push(Area {
+        points: vec![pos2(x0, y0), pos2(x1, y0), pos2(x0, y1), pos2(x1, y1)],
+        color: [r, g, b, 0.14],
+    });
+}
