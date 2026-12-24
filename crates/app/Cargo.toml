@@ -1,5 +1,6 @@
 # stopwatch-view の画面（egui）。WebAssembly にして、server（crates/server）が配る。
-# 今は、暗い地に名と「作りかけ」の字を出すだけ。actions-stopwatch を読む層と、時間の帯・速さの移りの画面は、後で足す。
+# 今は、光の地（src/light.rs）にガラスの板を 1 枚置き、名と「作りかけ」の字を出すだけ。actions-stopwatch を読む層と、
+# 時間の帯・速さの移りの画面は、後で足す。
 # native でも build・test できる（試験は egui_kittest で、部品を名で引いて見る）。ブラウザに出すのは wasm の時だけ。
 [package]
 name = "stopwatch-view-app"
@@ -21,6 +22,8 @@ stopwatch-view-core = { path = "../core" }
 
 # ブラウザに出す時だけ要る物。native の依存に、窓の crate（winit。Linux では x11 か wayland の feature が要る）を引き込まない。
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+# 形と毎枚送る値を GPU に送る時の、型から byte の並びへの変換（src/scene.rs の Instance と src/light.rs の View）。
+bytemuck = { version = "1", features = ["derive"] }
 # egui を canvas に描く枠。描くのは wgpu（WebGPU。無ければ WebGL）。accesskit は入れない（画面は canvas 1 枚）。
 eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
 # 誤りを、ブラウザの console に出す。
@@ -28,10 +31,12 @@ log = "0.4"
 # wasm の入口（JavaScript から呼ぶ `WebHandle`）。
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-# 画面を描く canvas。
-web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+# 画面を描く canvas と、測る入口の URL の `#` の引数（`location.hash`）・画素の比（`devicePixelRatio`）・時刻（`performance.now()`）。
+web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Window", "Location", "Performance"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# 光の shader（src/light/*.wgsl）の検査と、WebGL2 の字への変換（wgpu が中で使う物と同じ版）。
+naga = { version = "30", default-features = false, features = ["wgsl-in", "glsl-out"] }
 # 画面の部品を、名で引いて見る（絵の比べはしないので、snapshot・wgpu は入れない）。
 egui_kittest = { version = "0.37", default-features = false }
 
