@@ -73,6 +73,12 @@ jobs:
       - run: ci/test-docs-only.sh
       # image の取りのやり直し（ci/pull-image.sh）の試験。偽の docker で、途中で落ちる・止まる・在らない、を見る。
       - run: ci/test-pull-image.sh
+      # release の tag と版・CHANGELOG.md の節の突き合わせ（ci/check-release-version.sh。release の workflow が使う）の試験。
+      - run: ci/test-check-release-version.sh
+      # 同じ tag の image が無いかの確かめ（ci/check-image-absent.sh）の試験。偽の docker で打つ。
+      - run: ci/test-check-image-absent.sh
+      # release が名 latest も付けるかの判じ（ci/is-newest-release.sh）の試験。
+      - run: ci/test-is-newest-release.sh
   model:
     if: github.event_name != 'schedule'
     runs-on: ubuntu-latest

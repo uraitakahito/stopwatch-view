@@ -34,6 +34,18 @@
         "run": ["ci/test-pull-image.sh"],
       },
       {
+        "name": "check-release-version",
+        "run": ["ci/test-check-release-version.sh"],
+      },
+      {
+        "name": "check-image-absent",
+        "run": ["ci/test-check-image-absent.sh"],
+      },
+      {
+        "name": "is-newest-release",
+        "run": ["ci/test-is-newest-release.sh"],
+      },
+      {
         "name": "gen-check",
         "run": ["ci/gen.sh", "--check"],
       },
@@ -47,6 +59,7 @@
     // GitHub Actions の run と job を見せる画面のサーバー（stopwatch-view の container）。止めると、Product Manager が開いている画面が出なくなる。
     // data も volume も持たないので、起こし直しても失う物は無い。起こす・止める・版を上げるのは、heptascope と同じ
     // 「TPM に相談」（guard: tpm。DevOps Engineer メンバーだけが打てる）。
+    // 起こし方は docs の「動かす」（docs/src/run.md）。
     // roster の guard の当て方（roster の docs-site の設定のページの「環境の手続き」）のうち、要るところだけ:
     // - 項目は命令の語で当てる。間に旗や値が挟まってもよい（container rm -f stopwatch-view・container stop -t 5 stopwatch-view も
     //   container rm stopwatch-view・container stop stopwatch-view の項目で当たる）。container の命令の旗はそろえてから当てるので、
@@ -55,8 +68,6 @@
     //   （smoke-stopwatch-view など）を的にする命令には当たらない。引用した引数・commit の文・探す字・here-document の本文に名を書いても止まらない。
     // - 名を宣言した container（--name の項目）を的にする container の命令は、ここに書いていない動詞（exec・cp・commit・export など）でも
     //   止まる。読むだけの logs・inspect・stats・ls は通る。
-    // start・healthz・version は、まだ書かない。v0.1.0 で DevOps Engineer メンバーが container を起こす時に、docs の起こし方の
-    // 手順と一緒に足す（healthz は http://127.0.0.1:8820/healthz になる）。
     "stopwatch-view": {
       "guard": "tpm",
       "match": [
@@ -67,6 +78,13 @@
         "container delete stopwatch-view",
         "container rm stopwatch-view",
       ],
+      // host を起こし直した後に、Product Manager の roster setup が起こす container と、起こした後に確かめる URL
+      // （roster の docs-site の運用のページの「設定が宣言した container（段 8）」）。
+      // start の名は、上の match で guard に守られていること（roster setup が guard と同じ当て方で見て、守りの外の名は起こさない）。
+      "start": ["stopwatch-view"],
+      "healthz": "http://127.0.0.1:8820/healthz",
+      // roster setup が、この container の版と、この repo の vX.Y.Z の tag の最も新しい物を比べ、古ければ注と docs の頁を出す。
+      "version": { "container": "stopwatch-view", "docs": "https://uraitakahito.github.io/stopwatch-view/run.html#版を上げる" },
     },
   },
 }

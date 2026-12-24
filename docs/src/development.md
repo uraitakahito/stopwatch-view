@@ -110,6 +110,9 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `gen.sh` | 定義（`model/`）から、呼ぶ側の crate（`crates/actions-stopwatch-client/`）を作り直す。`--check` は作り直して入れてある物と比べる。`--lock` は `model/smithy-lock.json` を作り直す |
 | `check-model-copy.sh` | 定義の写し（`model/actions-stopwatch/`）が、`upstream.env` の tag の `model/model/` の file と同じか（GitHub から取って比べる） |
 | `upstream.env` | 定義を写した actions-stopwatch の版と tag（`ACTIONS_STOPWATCH_VERSION`・`ACTIONS_STOPWATCH_TAG`） |
+| `check-release-version.sh`・`test-check-release-version.sh` | tag の版が、`Cargo.toml` の版と `CHANGELOG.md` の節（`## <版>`）と合うか（release の workflow が使う）と、その試験 |
+| `is-newest-release.sh`・`test-is-newest-release.sh` | その tag が、rc でない版のうちいちばん新しいか（`latest` を付けるかの判じ）と、その試験 |
+| `check-image-absent.sh`・`test-check-image-absent.sh` | その版の image がまだ registry に無いか（同じ版を 2 度置かない）と、その試験 |
 
 ## CI が流す job
 
@@ -122,6 +125,8 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `e2e` | arm64 の runner で、画面を build し、それを埋め込んだ server（debug）を、偽の actions-stopwatch（`e2e/stub.mjs`）に向けて起こし、Chromium で画面の試験を流す（落ちたら、報告と写しを残す） |
 | `image` | arm64 の runner で `Containerfile` から image を作り、`ci/check-image.sh` と `ci/smoke-image.sh` で見る。元の image は `ci/pull-image.sh` で先に取る（ECR Public から。Docker Hub からは取らない） |
 | `advisories` | cargo-deny で、依存の弱点と license を見る（PR ごとと、週に 1 度） |
+
+release の tag（`v*`）では `release.yml` が image を置き、release を作る（手順は [release を出す](release.md)）。
 
 この本は `docs.yml` が作る（PR と main では作れるかを見るだけ。release の tag と手動の起動で GitHub Pages に出す）。
 
