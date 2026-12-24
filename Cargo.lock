@@ -3165,10 +3165,12 @@ dependencies = [
 name = "stopwatch-view-app"
 version = "0.0.0"
 dependencies = [
+ "bytemuck",
  "eframe",
  "egui",
  "egui_kittest",
  "log",
+ "naga",
  "stopwatch-view-core",
  "wasm-bindgen",
  "wasm-bindgen-futures",

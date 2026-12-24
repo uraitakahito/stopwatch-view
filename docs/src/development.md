@@ -35,12 +35,31 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `crates/server/` | server（package `stopwatch-view`・binary `stopwatch-view-server`）。`src/config.rs` 設定・`src/guard.rs` アクセス制御（パスごとの時間切れも）・`src/errors.rs` 断る答えの形と字・`src/lib.rs` パス（`/healthz` と、層の重ね方）と設定の既定・`src/web.rs` 画面を配るパス・`src/licenses.rs` 許しの文のパス（`/licenses/<名>`）・`src/api.rs` 画面が読むパス（`/api/…`。[画面が読む API](api.md)）・`src/upstream.rs` actions-stopwatch を呼ぶ所・`src/cache.rs` 読んだ答えの控え・`build.rs` build した画面（無ければ代わりの物）を埋め込む支度。試験の偽の actions-stopwatch は `tests/common/stopwatch.rs` |
 | `crates/server/web-src/` | 画面の入口の HTML・style・起こす script・tab の印（`index.html`・`app.css`・`boot.js`・`favicon.svg`）。inline の script・style は書かない（CSP が断る） |
 | `crates/server/web/` | build した画面（`stopwatch_view.js`・`stopwatch_view_bg.wasm`）。`ci/build-web.sh` が置く。**git には入れない** |
-| `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`）・`src/theme.rs` 色・`src/web.rs` ブラウザの入口（wasm の時だけ）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen は wasm の時だけの依存 |
+| `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`）・`src/scene.rs` 光の段が描く物（形・板・面）・`src/light.rs` 光の段の並び・`src/light/*.wgsl` 段の shader・`src/light/run.rs` 段を GPU で動かす所（wasm の時だけ）・`src/bench.rs` 描く速さを測る入口・`src/theme.rs` 色・`src/web.rs` ブラウザの入口（wasm の時だけ）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen・bytemuck は wasm の時だけの依存 |
 | `crates/core/` | 芯（package `stopwatch-view-core`）。`src/api.rs` server が画面に返す答えの形（serde）・`src/trends.rs` 速さの移りの計算（純な関数）。画面を持たず、async でもない。server と画面の両方が使う（wasm でも build する。呼ぶ側の crate には依らない） |
 | `crates/actions-stopwatch-client/` | actions-stopwatch を呼ぶ側の crate（package `actions_stopwatch_client`）。`model/` の定義から `ci/gen.sh` が作った物で、**手で直さない** |
 | `model/` | actions-stopwatch の定義（Smithy）。`actions-stopwatch/` は actions-stopwatch の release の tag の `model/model/` をそのまま写した物、`smithy-build.json` は呼ぶ側の crate だけを作る設定、`smithy-lock.json` は生成器とその依存の jar の一覧（`ci/gen.sh --lock` が書く） |
 | `ci/` | CI と手元で流す script（下の表） |
 | `docs/` | この本（mdBook） |
+
+## 光の段（描き手）
+
+画面の地・ガラスの板・帯や点などの形は、egui の paint callback で、wgpu（WebGPU。無ければ WebGL2）に描く。字と部品は、egui が
+その上に描く（字は光らせない）。段の並びは `crates/app/src/light.rs` に、ただの値で書き、native の試験（`cargo test`）が、naga で
+どの shader も WebGPU の WGSL として正しく、WebGL2 の GLSL ES 300 にも変えられること・段の読み書きと shader の食い違いが無いこと・
+4K の画面で自前の絵の量が決めた量に収まることなどを見る。
+
+| 描き方 | 段 | 選ぶ時 |
+|---|---|---|
+| ガラスと光 | 地（半分の大きさ）→ 地のぼかし（横・縦を 3 度）→ 板（ぼかした地を透かす）→ 面 → 形 → 明るい所 → にじみのぼかし（半分で 2 度・4 分の 1 で 1 度）→ 合わせ（egui の枠へ） | 小数の絵（`Rgba16Float`）に描けて、混ぜて読めて、重ねて書ける時 |
+| 光なし | 地 → 平らな半透明の板 → 面 → 形（どれも egui の枠へじかに） | 上のどれかができない時（WebGL2 で `EXT_color_buffer_float` の無い物など） |
+
+描き方は起こす時に 1 度決め、ブラウザの console に出す。描くのは、描く物か枠の大きさが替わった枚だけで、止まっている間は描き直さない。
+自前の絵は canvas の画素の数（CSS の大きさに `devicePixelRatio` を掛けた物）で持つ。
+
+描く速さは、URL の `#bench=<帯の数>`（例 `http://127.0.0.1:8820/#bench=5000`）で測る。帯の画面に似せた作り物を、時の窓を動かし続けて
+描き、左上に、描き方・`devicePixelRatio`・canvas の画素の数・終わりの 2 秒の FPS・枚の間（`performance.now()` の差）の p50 と p95 を
+出す。GPU の無い環境（SwiftShader など）の値は、測りにならない。
 
 ## ci/ の script
 

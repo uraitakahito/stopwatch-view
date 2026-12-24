@@ -8,12 +8,16 @@ use egui_kittest::kittest::Queryable as _;
 use stopwatch_view_app::{App, WIP};
 
 #[test]
-fn 名と_作りかけの字を出す() {
+fn 名と_作りかけの字を_ガラスの板の上に出す() {
     let mut harness = Harness::builder()
         .with_size(egui::vec2(800.0, 600.0))
         .allow_missing_glyphs()
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), App);
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::default());
     harness.run();
-    assert!(harness.query_by_label("stopwatch-view").is_some());
+    let title = harness.query_by_label("stopwatch-view").unwrap().rect();
     assert!(harness.query_by_label(WIP).is_some());
+    // 名と字は、光の段が下に描くガラスの板 1 枚の上に在る。
+    let scene = harness.state().scene();
+    assert_eq!(scene.panels.len(), 1);
+    assert!(scene.panels[0].rect.contains_rect(title));
 }
