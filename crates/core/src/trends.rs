@@ -11,9 +11,15 @@
 //!   [`MIN_RUNS_FOR_CHANGE`] より少ない・日が 1 つだけ・初めの日の値が 0 なら、変わりは無い（`null`）。
 //! - job をまだ聞いていない試み（`jobsKnown` が `false`）は、試みの数と run の秒には入れ、待ちの数には入れない
 //!   （待ちの秒が分からないので、0 として数えない）。待ちの変わりは、待ちの秒の分かる試みの数で上の決まりを当てる。
+//!
+//! 画面（移りの画面と、帯の画面の repo の行の線）が使う計算も、ここに置く:
+//! - [`local_days`]: 期間の、その地の日の並び（図の横の目盛り）。[`day_bounds`]: その地の日の 00:00〜24:00。
+//! - [`busiest`]: (repo, workflow) を、期間の試みの数の多い順に。
+//! - [`repo_days`]: repo ごとの、日の run の秒の中ほど（workflow をまとめる。[`weighted_median`]）。
+//! - [`change_text`]: 変わり（%）の字（`▲ +12.3 %`・`▼ −8.0 %`・`—`）。[`nice_ceiling`]: 図の縦の上の端。
 use std::collections::BTreeMap;
 
-use time::{OffsetDateTime, UtcOffset};
+use time::{Date, Month, OffsetDateTime, UtcOffset};
 
 use crate::api::{RunRow, TrendDay, TrendSummary};
 
@@ -162,6 +168,142 @@ fn percent(old: i64, new: i64) -> Option<f64> {
     }
     let change = (new - old) as f64 / old as f64 * 100.0;
     Some((change * 10.0).round() / 10.0)
+}
+
+/// 期間（`from` 以後、`to` より前。UNIX の秒）の、その地の日（UTC から東へ `offset_minutes` 分）の並び: `from` の日から、
+/// `to` の 1 秒前の日まで（8 日の期間は、ふつう両端の欠けた日を含めて 9 日）。多くとも 32 日。時刻が範囲を出れば、そこで止める。
+pub fn local_days(from: i64, to: i64, offset_minutes: i32) -> Vec<String> {
+    let minutes = offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
+    let Ok(offset) = UtcOffset::from_whole_seconds(minutes * 60) else {
+        return Vec::new();
+    };
+    let local = |t: i64| {
+        OffsetDateTime::from_unix_timestamp(t)
+            .ok()?
+            .checked_to_offset(offset)
+            .map(|t| t.date())
+    };
+    let (Some(first), Some(last)) = (local(from), local(to - 1)) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut date = first;
+    while date <= last && out.len() < 32 {
+        out.push(date_text(date));
+        let Some(next) = date.next_day() else {
+            break;
+        };
+        date = next;
+    }
+    out
+}
+
+/// `YYYY-MM-DD`。
+fn date_text(date: Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        date.year(),
+        u8::from(date.month()),
+        date.day()
+    )
+}
+
+/// その地の日（`YYYY-MM-DD`。UTC から東へ `offset_minutes` 分）の 00:00 と、次の日の 00:00（UNIX の秒）。読めなければ無い。
+pub fn day_bounds(day: &str, offset_minutes: i32) -> Option<(i64, i64)> {
+    let mut parts = day.splitn(3, '-');
+    let year: i32 = parts.next()?.parse().ok()?;
+    let month: u8 = parts.next()?.parse().ok()?;
+    let date: u8 = parts.next()?.parse().ok()?;
+    let date = Date::from_calendar_date(year, Month::try_from(month).ok()?, date).ok()?;
+    let minutes = offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
+    let start = date.midnight().assume_utc().unix_timestamp() - i64::from(minutes) * 60;
+    Some((start, start + 86_400))
+}
+
+/// (repo, workflow) のまとめの番号を、期間の試みの数（日の `count` の和）の多い順に。数が同じなら、まとめの並び（repo・workflow
+/// の順）のまま。
+pub fn busiest(summaries: &[TrendSummary], days: &[TrendDay]) -> Vec<usize> {
+    let mut counts: BTreeMap<(&str, &str), u64> = BTreeMap::new();
+    for d in days {
+        *counts
+            .entry((d.repo.as_str(), d.workflow.as_str()))
+            .or_default() += u64::from(d.count);
+    }
+    let mut order: Vec<usize> = (0..summaries.len()).collect();
+    order.sort_by_key(|&k| {
+        let s = &summaries[k];
+        std::cmp::Reverse(
+            counts
+                .get(&(s.repo.as_str(), s.workflow.as_str()))
+                .copied()
+                .unwrap_or(0),
+        )
+    });
+    order
+}
+
+/// 重みつきの中央値: 値と重み（試みの数）を、値の小さい順に並べ、重みを足していって、和の半分（`ceil(和 / 2)`）に初めて届く値。
+/// [`nearest_rank`] の 50 % を、重みの数だけ同じ値が並んでいると見て当てた物（間の値は作らない）。重みの和が 0 なら無い。
+pub fn weighted_median(values: &[(i64, u32)]) -> Option<i64> {
+    let mut sorted: Vec<(i64, u32)> = values.to_vec();
+    sorted.sort_unstable();
+    let total: u64 = sorted.iter().map(|&(_, w)| u64::from(w)).sum();
+    if total == 0 {
+        return None;
+    }
+    let rank = total.div_ceil(2);
+    let mut seen = 0;
+    sorted.into_iter().find_map(|(v, w)| {
+        seen += u64::from(w);
+        (seen >= rank).then_some(v)
+    })
+}
+
+/// repo ごとの、日の run の秒の中ほど（repo の名 → 日 → 秒）。repo のどの試みも 1 つに並べた中央値は、日の答えに無い（workflow
+/// ごとの中央値だけが在る）ので、近い値として、その日の workflow ごとの中央値を、試みの数で重みづけた中央値
+/// （[`weighted_median`]）にする。
+pub fn repo_days(days: &[TrendDay]) -> BTreeMap<String, BTreeMap<String, i64>> {
+    let mut groups: BTreeMap<(&str, &str), Vec<(i64, u32)>> = BTreeMap::new();
+    for d in days {
+        groups
+            .entry((d.repo.as_str(), d.day.as_str()))
+            .or_default()
+            .push((d.median_duration_seconds, d.count));
+    }
+    let mut out: BTreeMap<String, BTreeMap<String, i64>> = BTreeMap::new();
+    for ((repo, day), values) in groups {
+        if let Some(v) = weighted_median(&values) {
+            out.entry(repo.to_owned())
+                .or_default()
+                .insert(day.to_owned(), v);
+        }
+    }
+    out
+}
+
+/// 変わり（%）の字。増えた（遅くなった）なら `▲ +12.3 %`、減った（速くなった）なら `▼ −8.0 %`、0 なら `0.0 %`、無ければ `—`。
+/// 色だけで分けないよう、向きの印を付ける。
+pub fn change_text(percent: Option<f64>) -> String {
+    match percent {
+        None => "—".to_owned(),
+        Some(p) if p > 0.0 => format!("▲ +{p:.1} %"),
+        Some(p) if p < 0.0 => format!("▼ −{:.1} %", -p),
+        Some(_) => "0.0 %".to_owned(),
+    }
+}
+
+/// 図の縦の上の端: `value` 以上の、いちばん小さい 1・2・5 × 10 の冪（秒）。0 以下なら 1。
+pub fn nice_ceiling(value: i64) -> i64 {
+    let mut base: i64 = 1;
+    loop {
+        for step in [1, 2, 5] {
+            let candidate = base.saturating_mul(step);
+            if candidate >= value || candidate == i64::MAX {
+                return candidate;
+            }
+        }
+        base = base.saturating_mul(10);
+    }
 }
 
 #[cfg(test)]
@@ -506,5 +648,136 @@ mod tests {
             60,
         );
         assert!(days.is_empty());
+    }
+
+    fn day(repo: &str, workflow: &str, day: &str, count: u32, median: i64) -> TrendDay {
+        TrendDay {
+            repo: repo.to_owned(),
+            workflow: workflow.to_owned(),
+            day: day.to_owned(),
+            count,
+            median_duration_seconds: median,
+            p90_duration_seconds: median * 2,
+            wait_count: count,
+            median_wait_seconds: Some(5),
+            p90_wait_seconds: Some(10),
+            failures: 0,
+        }
+    }
+
+    #[test]
+    fn 期間のその地の日の並び() {
+        // UTC の 12-17 07:00 に終わる 8 日。日本の時刻（+540）では 12-09 16:00〜12-17 16:00 で、9 日にまたがる。
+        let to = datetime!(2026-12-17 07:00 UTC).unix_timestamp();
+        let from = to - 8 * 86_400;
+        let days = local_days(from, to, 540);
+        assert_eq!(days.len(), 9);
+        assert_eq!(days[0], "2026-12-09");
+        assert_eq!(days[8], "2026-12-17");
+        // 日の境ちょうどに終われば、終わりの日は入らない（`to` より前）。
+        let midnight = datetime!(2026-12-17 00:00 UTC).unix_timestamp();
+        let days = local_days(midnight - 2 * 86_400, midnight, 0);
+        assert_eq!(days, vec!["2026-12-15", "2026-12-16"]);
+        // 月をまたぐ。
+        let days = local_days(
+            datetime!(2026-11-30 12:00 UTC).unix_timestamp(),
+            datetime!(2026-12-01 12:00 UTC).unix_timestamp(),
+            0,
+        );
+        assert_eq!(days, vec!["2026-11-30", "2026-12-01"]);
+        assert!(local_days(i64::MAX - 10, i64::MAX, 0).is_empty());
+    }
+
+    #[test]
+    fn その地の日の_00_時から_24_時() {
+        // 日本の時刻の 12-17 は、UTC の 12-16 15:00 から 12-17 15:00。
+        let (start, end) = day_bounds("2026-12-17", 540).unwrap();
+        assert_eq!(start, datetime!(2026-12-16 15:00 UTC).unix_timestamp());
+        assert_eq!(end - start, 86_400);
+        let (start, _) = day_bounds("2026-12-17", -300).unwrap();
+        assert_eq!(start, datetime!(2026-12-17 05:00 UTC).unix_timestamp());
+        assert_eq!(day_bounds("2026-13-01", 0), None);
+        assert_eq!(day_bounds("12-17", 0), None);
+        assert_eq!(day_bounds("", 0), None);
+    }
+
+    #[test]
+    fn 試みの数の多い順() {
+        let days = vec![
+            day("example/alpha", "build.yml", "2026-12-01", 3, 60),
+            day("example/alpha", "build.yml", "2026-12-02", 3, 60),
+            day("example/alpha", "lint.yml", "2026-12-01", 2, 10),
+            day("example/beta", "build.yml", "2026-12-01", 9, 30),
+            day("example/beta", "test.yml", "2026-12-01", 2, 30),
+        ];
+        // まとめは repo・workflow の順。
+        let summaries = summarize(&days);
+        let keys: Vec<(&str, &str)> = busiest(&summaries, &days)
+            .into_iter()
+            .map(|k| (summaries[k].repo.as_str(), summaries[k].workflow.as_str()))
+            .collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("example/beta", "build.yml"),
+                ("example/alpha", "build.yml"),
+                // 数が同じ（2）なら、repo・workflow の順のまま。
+                ("example/alpha", "lint.yml"),
+                ("example/beta", "test.yml"),
+            ]
+        );
+    }
+
+    #[test]
+    fn 重みつきの中央値() {
+        // 10 秒が 1 つ、100 秒が 3 つ: 4 つの 2 番目は 100。
+        assert_eq!(weighted_median(&[(10, 1), (100, 3)]), Some(100));
+        // 10 秒が 2 つ、100 秒が 2 つ: ceil(4 / 2) = 2 番目は 10（平均の 55 にしない。nearest_rank と同じ）。
+        assert_eq!(weighted_median(&[(100, 2), (10, 2)]), Some(10));
+        assert_eq!(nearest_rank(&[10, 10, 100, 100], 50), Some(10));
+        // 重みの多い 1 つが決める。
+        assert_eq!(weighted_median(&[(5, 1), (60, 9), (300, 1)]), Some(60));
+        assert_eq!(weighted_median(&[(7, 1)]), Some(7));
+        assert_eq!(weighted_median(&[(7, 0)]), None);
+        assert_eq!(weighted_median(&[]), None);
+    }
+
+    #[test]
+    fn repo_の日の中ほどは_workflow_の中央値を試みの数で重みづけた中央値() {
+        let days = vec![
+            // 12-01: build（60 秒）が 9 本、lint（10 秒）が 2 本 → 11 本の 6 番目は 60。
+            day("example/alpha", "build.yml", "2026-12-01", 9, 60),
+            day("example/alpha", "lint.yml", "2026-12-01", 2, 10),
+            // 12-02: lint だけ。
+            day("example/alpha", "lint.yml", "2026-12-02", 4, 12),
+            day("example/beta", "build.yml", "2026-12-02", 1, 300),
+        ];
+        let repos = repo_days(&days);
+        assert_eq!(repos.len(), 2);
+        let alpha = &repos["example/alpha"];
+        assert_eq!(alpha.get("2026-12-01"), Some(&60));
+        assert_eq!(alpha.get("2026-12-02"), Some(&12));
+        assert_eq!(repos["example/beta"].get("2026-12-01"), None);
+        assert_eq!(repos["example/beta"].get("2026-12-02"), Some(&300));
+    }
+
+    #[test]
+    fn 変わりの字は向きの印を付ける() {
+        assert_eq!(change_text(Some(12.3)), "▲ +12.3 %");
+        assert_eq!(change_text(Some(-8.0)), "▼ −8.0 %");
+        assert_eq!(change_text(Some(0.0)), "0.0 %");
+        assert_eq!(change_text(None), "—");
+    }
+
+    #[test]
+    fn 図の縦の上の端は_1_2_5_の刻み() {
+        assert_eq!(nice_ceiling(0), 1);
+        assert_eq!(nice_ceiling(1), 1);
+        assert_eq!(nice_ceiling(3), 5);
+        assert_eq!(nice_ceiling(110), 200);
+        assert_eq!(nice_ceiling(200), 200);
+        assert_eq!(nice_ceiling(201), 500);
+        assert_eq!(nice_ceiling(4000), 5000);
+        assert_eq!(nice_ceiling(i64::MAX), i64::MAX);
     }
 }

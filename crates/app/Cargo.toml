@@ -1,6 +1,6 @@
 # stopwatch-view の画面（egui）。WebAssembly にして、server（crates/server）が配る。
-# 今あるのは、時間の帯の画面（A。src/timeline.rs）と run の板（src/run.rs）。置き方の決まりの数は芯（crates/core の src/timeline.rs・src/run.rs）に在り、ここは
-# 置く所と描く所と、server（同じ源）を読む薄い層（src/web.rs。wasm の時だけ）。速さの移りの画面は、後で足す。
+# 今あるのは、時間の帯の画面（A。src/timeline.rs）と run の板（src/run.rs）と、速さの移りの画面（src/trends.rs）。置き方の決まりの数は芯
+# （crates/core の src/timeline.rs・src/run.rs・src/trends.rs）に在り、ここは置く所と描く所と、server（同じ源）を読む薄い層（src/web.rs。wasm の時だけ）。
 # native でも build・test できる（試験は egui_kittest で、部品を名で引いて見る）。ブラウザに出すのは wasm の時だけ。
 [package]
 name = "stopwatch-view-app"

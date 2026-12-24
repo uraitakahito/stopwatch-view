@@ -12,9 +12,10 @@ use egui_kittest::kittest::Queryable as _;
 use stopwatch_view_app::run::Target;
 use stopwatch_view_app::scene::Kind;
 use stopwatch_view_app::timeline::{Input, badge_width, layout};
-use stopwatch_view_app::{App, Request};
+use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS};
+use stopwatch_view_app::{App, Request, View};
 use stopwatch_view_core::api::{
-    AttemptDetail, JobRow, RunAnswer, RunRow, Span, StepRow, TimelinesAnswer,
+    AttemptDetail, JobRow, RunAnswer, RunRow, Span, StepRow, TimelinesAnswer, TrendsAnswer,
 };
 use stopwatch_view_core::timeline::Window;
 use time::OffsetDateTime;
@@ -204,6 +205,13 @@ fn 初めは_今に終わる_6_時間を読み_repo_と_8_日の帯も読む() {
                     to: NOW
                 }
             },
+            Request::Trends {
+                window: Window {
+                    from: NOW - 8 * 86_400,
+                    to: NOW
+                },
+                offset_minutes: JST
+            },
         ]
     );
     assert_eq!(
@@ -295,6 +303,7 @@ fn 帯の形の決まり() {
     let rows = rows();
     let repos = vec![ALPHA.to_owned(), BETA.to_owned()];
     let appearing = HashMap::new();
+    let lines = HashMap::new();
     let mut input = Input {
         rows: &rows,
         repos: &repos,
@@ -312,6 +321,8 @@ fn 帯の形の決まり() {
         failure: None,
         stale_since: None,
         reserve: 0.0,
+        repo: None,
+        lines: &lines,
     };
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let placed = layout(&input, screen);
@@ -1029,4 +1040,470 @@ fn 重ねた板の上では_ホイールと掴みと重ねた中身を下の帯�
     }
     harness.run();
     assert!(harness.query_by_label(&hidden.1).is_none(), "{}", hidden.1);
+}
+
+// ---- 移り ----
+
+/// 移りの答えの workflow: alpha に 8 つ、beta に 4 つ（12 枚。上から 9 枚の外に 3 枚）。数の多い順は、名の並びと逆。
+const WORKFLOWS: [(&str, &str); 12] = [
+    (ALPHA, "build.yml"),
+    (ALPHA, "lint.yml"),
+    (ALPHA, "test.yml"),
+    (ALPHA, "docs.yml"),
+    (ALPHA, "e2e.yml"),
+    (ALPHA, "image.yml"),
+    (ALPHA, "deps.yml"),
+    (ALPHA, "audit.yml"),
+    (BETA, "build.yml"),
+    (BETA, "lint.yml"),
+    (BETA, "test.yml"),
+    (BETA, "release.yml"),
+];
+
+/// 移りの答え（今に終わる 8 日、日本の時刻の日。12-09〜12-17 の 9 日）。workflow ごとに、日に `6 + (12 − 番号)` 本（12-12 は
+/// 3 本、12-17（今日）は 2 本。中抜きの点）。run の秒は 60 + 日 × 10 + 番号、12-14 に 1 本落ちる。
+fn trend_rows() -> Vec<RunRow> {
+    let mut rows = Vec::new();
+    let mut id = 10_000;
+    // 日本の時刻の 12-09 17:00（期間の初めの 1 時間後）から 1 日ずつ。12-17 だけは 13:00（今の 3 時間前）。
+    let start = |d: i64| {
+        if d < 8 {
+            NOW - 8 * 86_400 + 3600 + d * 86_400
+        } else {
+            NOW - 3 * 3600
+        }
+    };
+    for (w, (repo, workflow)) in WORKFLOWS.iter().enumerate() {
+        for d in 0..9i64 {
+            let count = match d {
+                3 => 3,
+                8 => 2,
+                _ => 6 + (WORKFLOWS.len() - w) as i64,
+            };
+            for k in 0..count {
+                id += 1;
+                let run = 60 + d * 10 + w as i64;
+                let conclusion = if d == 5 && k == 0 {
+                    "failure"
+                } else {
+                    "success"
+                };
+                let mut r = row(
+                    id,
+                    repo,
+                    start(d) + k * 60 - NOW,
+                    5 + d,
+                    Some(run - 5 - d),
+                    Some(conclusion),
+                );
+                r.workflow = format!(".github/workflows/{workflow}");
+                rows.push(r);
+            }
+        }
+    }
+    rows
+}
+
+fn trends_answer() -> TrendsAnswer {
+    let (from, to) = (NOW - 8 * 86_400, NOW);
+    let (days, summaries) =
+        stopwatch_view_core::trends::trends(&trend_rows(), at(from), at(to), JST);
+    TrendsAnswer {
+        from: at(from),
+        to: at(to),
+        offset_minutes: JST,
+        days,
+        summaries,
+        truncated: false,
+    }
+}
+
+/// 起こして、初めに求めた窓と移りに答えた画面。
+fn loaded_all(hash: &str) -> App {
+    let mut app = App::starting(hash, NOW as f64 * 1000.0, JST);
+    for request in app.requests() {
+        match &request {
+            Request::Timelines { window, .. } => {
+                app.answered(&request, 200, &answer(*window, rows()))
+            }
+            Request::Trends { .. } => app.answered(
+                &request,
+                200,
+                &serde_json::to_vec(&trends_answer()).unwrap(),
+            ),
+            _ => {}
+        }
+    }
+    app
+}
+
+fn trends_layout<'a>(harness: &'a Harness<'_, App>) -> &'a trends_screen::Placed {
+    harness.state().trends_layout().expect("移りの画面を描いた")
+}
+
+#[test]
+fn 移りの答えは_開いた時に読み_5_分ごとに読み直し_読めなければ_15_秒後() {
+    let mut app = App::starting("#view=trends", NOW as f64 * 1000.0, JST);
+    let requests = app.requests();
+    // 移りの画面では、窓・8 日の帯は読まない。
+    assert_eq!(
+        requests,
+        vec![
+            Request::Repos,
+            Request::Trends {
+                window: Window {
+                    from: NOW - 8 * 86_400,
+                    to: NOW
+                },
+                offset_minutes: JST
+            }
+        ]
+    );
+    assert_eq!(
+        requests[1].path(),
+        "/api/trends?from=2026-12-09T07:00:00Z&to=2026-12-17T07:00:00Z&offset=540"
+    );
+    assert_eq!(app.status().state, "loading");
+    app.answered(&requests[1], 0, b"");
+    assert_eq!(app.status().state, "error");
+    app.set_now((NOW + 14) as f64 * 1000.0);
+    assert!(
+        !app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Trends { .. }))
+    );
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    let again = app.requests();
+    assert!(matches!(again[..], [Request::Trends { .. }]));
+    app.answered(
+        &again[0],
+        200,
+        &serde_json::to_vec(&trends_answer()).unwrap(),
+    );
+    assert_eq!(app.status().state, "ready");
+    app.set_now((NOW + 15 + 299) as f64 * 1000.0);
+    assert!(app.requests().is_empty());
+    app.set_now((NOW + 15 + 300) as f64 * 1000.0);
+    assert!(matches!(app.requests()[..], [Request::Trends { .. }]));
+}
+
+#[test]
+fn 移りの札を押すと移りの画面になり_数の多い順に上から_9_枚の札を出す() {
+    let mut harness = harness(loaded_all(""), 1600.0, 960.0);
+    assert_eq!(harness.state().status().view, "timeline");
+    let tab: Vec<f32> = harness
+        .state()
+        .status()
+        .tab_probe
+        .split(',')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    click(&mut harness, pos2(tab[0], tab[1]));
+    assert_eq!(harness.state().view(), View::Trends);
+    assert_eq!(harness.state().hash(), "#view=trends");
+    let status = harness.state().status();
+    assert_eq!(
+        (status.view, status.cards, status.state),
+        ("trends", 12, "ready")
+    );
+    let placed = trends_layout(&harness);
+    assert_eq!(
+        (placed.listed, placed.drawn, placed.rows),
+        (TOP_CARDS, 9, 3)
+    );
+    for label in [
+        "2 repo ・ 8 日（12-09〜12-17・UTC+9）",
+        // いちばん多いのは alpha の build.yml（日に 18 本）。終わりの日（12-17）の中ほどは 60 + 80 = 2分20秒。
+        "2分20秒",
+        "待ち 中ほど 13秒",
+        "ほか 3 個 ▾",
+        "12-09",
+        "12-17",
+    ] {
+        assert!(
+            harness.query_all_by_label(label).next().is_some(),
+            "{label}"
+        );
+    }
+    // 変わり: 12-17 は 2 本なので、どの札も比べない。
+    assert_eq!(harness.query_all_by_label("—").count(), 9);
+    // build.yml は alpha と beta の 2 枚。上から 9 枚に入らない（数の少ない）beta の lint・test・release は無い。
+    assert_eq!(harness.query_all_by_label("build.yml").count(), 2);
+    assert!(harness.query_by_label("release.yml").is_none());
+    // 板は、見方の札 2・絞りの札 3・札 9・「ほか」の札 1。
+    assert_eq!(harness.state().scene().panels.len(), 15);
+}
+
+#[test]
+fn 札の図の決まり() {
+    let answer = trends_answer();
+    let input = trends_screen::Input {
+        answer: Some(&answer),
+        repo: Some(ALPHA),
+        expanded: false,
+        first_row: 0,
+        failure: None,
+    };
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
+    let placed = trends_screen::place(&input, screen);
+    // alpha の 8 つ（上から 9 枚に入る）。3 列 × 3 段のうち、8 枚。
+    assert_eq!((placed.cards, placed.drawn), (8, 8));
+    assert!(placed.more.is_none());
+    let of = |kind: Kind| {
+        placed
+            .scene
+            .instances
+            .iter()
+            .filter(|i| i.kind == kind as u8 as f32)
+            .count()
+    };
+    // 札ごとに、9 日の点: 試みが 5 つより少ない日（12-12 と 12-17）は中抜きの点、ほかは点。
+    assert_eq!(of(Kind::Ring), 8 * 2);
+    assert_eq!(of(Kind::Dot), 8 * 7);
+    assert_eq!(placed.points.len(), 8 * 9);
+    // 遅い 1 割までの面は、札ごとに 1 つ（9 日の上と下で 18 の点）。
+    assert_eq!(placed.scene.areas.len(), 8);
+    assert!(placed.scene.areas.iter().all(|a| a.points.len() == 18));
+    // 落ちた日（12-14）の「×」は札ごとに 1 つ。
+    assert_eq!(placed.texts.iter().filter(|t| t.text == "×").count(), 8);
+    assert_eq!(placed.texts.iter().filter(|t| t.text == "待ち").count(), 8);
+    // 点の当たりは、その日の答え。
+    let p = placed.points[0];
+    assert_eq!(placed.point(p.rect.center()), Some(p.day));
+    // 中ほどは右へ上がる（日ごとに 10 秒ずつ長い）: 点の y は、後の日ほど小さい。
+    let ys: Vec<f32> = placed.points[..9]
+        .iter()
+        .map(|p| p.rect.center().y)
+        .collect();
+    assert!(ys.windows(2).all(|w| w[1] < w[0]), "{ys:?}");
+}
+
+#[test]
+fn 変わりの字は向きの印と初めの日を出す() {
+    let mut answer = trends_answer();
+    answer.summaries[0].duration_change_percent = Some(12.3);
+    answer.summaries[1].duration_change_percent = Some(-8.0);
+    let input = trends_screen::Input {
+        answer: Some(&answer),
+        repo: None,
+        expanded: true,
+        first_row: 0,
+        failure: None,
+    };
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
+    let placed = trends_screen::place(&input, screen);
+    let has = |label: &str| placed.texts.iter().any(|t| t.text == label);
+    assert!(has("▲ +12.3 %（12-09 比）"));
+    assert!(has("▼ −8.0 %（12-09 比）"));
+}
+
+#[test]
+fn 期間の字の_repo_の数は_離れて並ぶ札の_repo_を_1_つに数える() {
+    let mut answer = trends_answer();
+    // beta の build.yml をいちばん多くする（beta・alpha…・beta の順に並ぶ）。
+    for d in answer
+        .days
+        .iter_mut()
+        .filter(|d| d.repo == BETA && d.workflow.ends_with("build.yml"))
+    {
+        d.count = 1000;
+    }
+    let input = trends_screen::Input {
+        answer: Some(&answer),
+        repo: None,
+        expanded: false,
+        first_row: 0,
+        failure: None,
+    };
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
+    let placed = trends_screen::place(&input, screen);
+    assert!(
+        placed
+            .texts
+            .iter()
+            .any(|t| t.text == "2 repo ・ 8 日（12-09〜12-17・UTC+9）")
+    );
+}
+
+#[test]
+fn ほか_n_個で札をみな出し_ホイールで段を送る() {
+    let mut harness = harness(loaded_all("#view=trends"), 1600.0, 960.0);
+    let more = trends_layout(&harness).more.unwrap();
+    click(&mut harness, more.center());
+    let placed = trends_layout(&harness);
+    assert_eq!((placed.listed, placed.rows, placed.drawn), (12, 4, 9));
+    assert!(harness.query_by_label("上から 9 個に戻す ▴").is_some());
+    assert!(
+        harness
+            .query_by_label("1〜9 個目 / 12 個（ホイールで送る）")
+            .is_some()
+    );
+    // 下へ送ると 1 段（送りすぎても、終わりの段まで）。
+    let grid = trends_layout(&harness).grid;
+    harness.event(egui::Event::PointerMoved(grid.center()));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -400.0),
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    harness.run();
+    assert_eq!(trends_layout(&harness).first_row, 1);
+    assert!(harness.query_by_label("release.yml").is_some());
+    assert!(
+        harness
+            .query_by_label("4〜12 個目 / 12 個（ホイールで送る）")
+            .is_some()
+    );
+}
+
+#[test]
+fn 狭い画面では札を_2_列にする() {
+    let harness = harness(loaded_all("#view=trends"), 1280.0, 800.0);
+    let placed = trends_layout(&harness);
+    // 2 列 × 3 段が入り、上から 9 枚は 5 段。
+    assert_eq!((placed.drawn, placed.rows, placed.visible_rows), (6, 5, 3));
+    assert!(
+        harness
+            .query_by_label("1〜6 個目 / 9 個（ホイールで送る）")
+            .is_some()
+    );
+}
+
+#[test]
+fn 読む間と読めない時は字を出す() {
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
+    let mut input = trends_screen::Input {
+        answer: None,
+        repo: None,
+        expanded: false,
+        first_row: 0,
+        failure: None,
+    };
+    let has = |input: &trends_screen::Input<'_>, label: &str| {
+        trends_screen::place(input, screen)
+            .texts
+            .iter()
+            .any(|t| t.text == label)
+    };
+    assert!(has(&input, "読んでいます…"));
+    input.failure = Some("server に届かない");
+    assert!(has(&input, "読めません: server に届かない"));
+    let answer = trends_answer();
+    input.answer = Some(&answer);
+    input.repo = Some("example/none");
+    assert!(has(
+        &input,
+        "この repo には、この 8 日に終わった run がありません"
+    ));
+}
+
+#[test]
+fn 帯の_repo_の行の線を押すと_その_repo_に絞った移りの画面へ_すべてで外す() {
+    let mut harness = harness(loaded_all(""), 1600.0, 960.0);
+    let lines = harness.state().layout().lines.clone();
+    let repos: Vec<&str> = lines.iter().map(|(_, r)| r.as_str()).collect();
+    assert_eq!(repos, vec![ALPHA, BETA]);
+    // 線の列の分だけ、帯は狭い（移りの答えが無い時より 150 点）。
+    let without = lanes_width_without_trends();
+    assert_eq!(without - harness.state().layout().lanes.width(), 150.0);
+    assert!(harness.query_all_by_label("→").count() >= 2);
+    let status = harness.state().status();
+    assert_eq!(status.line_repo, ALPHA);
+    let p: Vec<f32> = status
+        .line_probe
+        .split(',')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    click(&mut harness, pos2(p[0], p[1]));
+    assert_eq!(harness.state().view(), View::Trends);
+    assert_eq!(harness.state().repo(), Some(ALPHA));
+    assert_eq!(harness.state().hash(), "#view=trends&repo=example/alpha");
+    assert_eq!(harness.state().status().cards, 8);
+    assert!(harness.query_by_label("repo: alpha").is_some());
+    assert!(
+        harness
+            .query_by_label("1 repo ・ 8 日（12-09〜12-17・UTC+9）")
+            .is_some()
+    );
+    let all = trends_layout(&harness).bar.all.unwrap();
+    click(&mut harness, all.center());
+    assert_eq!(harness.state().repo(), None);
+    assert_eq!(harness.state().hash(), "#view=trends");
+    assert_eq!(harness.state().status().cards, 12);
+}
+
+/// 移りの答えが無い時の、帯の幅。
+fn lanes_width_without_trends() -> f32 {
+    harness(loaded(""), 1600.0, 960.0)
+        .state()
+        .layout()
+        .lanes
+        .width()
+}
+
+#[test]
+fn 札の点を押すと_その日を窓にして_その_repo_に絞った帯の画面へ() {
+    let mut harness = harness(loaded_all("#view=trends"), 1600.0, 960.0);
+    // いちばん多い alpha の build.yml の、12-13 の点。
+    let placed = trends_layout(&harness);
+    let point = placed.points[4];
+    click(&mut harness, point.rect.center());
+    let app = harness.state();
+    assert_eq!(app.view(), View::Timeline);
+    assert_eq!(app.repo(), Some(ALPHA));
+    // 日本の時刻の 12-13 00:00〜24:00（UTC の 12-12 15:00〜12-13 15:00）。
+    assert_eq!(
+        app.hash(),
+        "#view=timeline&repo=example/alpha&from=2026-12-12T15:00:00Z&to=2026-12-13T15:00:00Z"
+    );
+    // 帯の画面に替わった枚から、帯を描く（移りの札は無い）。
+    assert!(harness.query_by_label("この 1 日の run").is_some());
+}
+
+#[test]
+fn repo_を替えたら窓を読み直し_読む間に替えた答えは捨てる() {
+    let mut app = loaded_all("");
+    // 15 秒たって窓を読み直す間に、行の線を押して repo を絞り、帯の画面に戻る。
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    let stale = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Timelines { .. }))
+        .unwrap();
+    let mut harness = harness(app, 1600.0, 960.0);
+    let p: Vec<f32> = harness
+        .state()
+        .status()
+        .line_probe
+        .split(',')
+        .map(|v| v.parse().unwrap())
+        .collect();
+    click(&mut harness, pos2(p[0], p[1]));
+    let tab = trends_layout(&harness).bar.tabs[0];
+    click(&mut harness, tab.center());
+    let app = harness.state_mut();
+    assert_eq!(app.view(), View::Timeline);
+    // 絞る前の問いの答えは捨て、絞った repo で読み直す。
+    if let Request::Timelines { window, .. } = &stale {
+        app.answered(&stale, 200, &answer(*window, rows()));
+    }
+    let again = app.requests();
+    assert!(again.iter().any(|r| matches!(
+        r,
+        Request::Timelines { repo: Some(repo), .. } if repo == ALPHA
+    )));
+}
+
+#[test]
+fn url_の_hash_の_view_trends_と_repo_を読む() {
+    let app = App::starting("#view=trends&repo=example/beta", NOW as f64 * 1000.0, JST);
+    assert_eq!(app.view(), View::Trends);
+    assert_eq!(app.repo(), Some(BETA));
+    assert_eq!(app.hash(), "#view=trends&repo=example/beta");
+    let harness = harness(loaded_all("#view=trends&repo=example/beta"), 1600.0, 960.0);
+    assert_eq!(harness.state().status().cards, 4);
+    // 移りの画面には、描き直し続ける動きは無い。
+    assert!(!harness.state().animating());
 }
