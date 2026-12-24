@@ -16,6 +16,10 @@ pub const RED: Color32 = Color32::from_rgb(255, 122, 134);
 pub const GREEN: Color32 = Color32::from_rgb(110, 231, 168);
 pub const ACCENT: Color32 = Color32::from_rgb(110, 214, 255);
 
+/// 絞りの一覧の板（egui が字の上に描くので、光の段のガラスは透かせない。下の字が読めない濃さの、暗いガラスの色）と、その縁。
+pub const GLASS: Color32 = Color32::from_rgba_premultiplied(18, 22, 31, 242);
+pub const EDGE: Color32 = Color32::from_rgba_premultiplied(60, 70, 88, 200);
+
 /// 光の段で描く形の色（gamma の値。0〜1）: 動いた・待った・落ちた。
 pub const RUN: [f32; 3] = [0.30, 0.85, 1.0];
 pub const WAIT: [f32; 3] = [1.0, 0.70, 0.28];

@@ -291,15 +291,26 @@ pub fn clusters(xs: &[f32], gap: f32) -> Vec<Vec<usize>> {
     groups
 }
 
-/// 長さの字（`18秒`・`2分38秒`・`1時間05分`）。負の値は 0 秒。
-pub fn duration_text(seconds: i64) -> String {
+/// 長さの分け方（字にするのは画面。言葉ごとに `18秒`・`2分38秒`・`1時間05分` か `18s`・`2m 38s`・`1h 5m`）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Duration {
+    /// 1 分より短い: 秒。
+    Seconds(i64),
+    /// 1 時間より短い: 分と秒。
+    Minutes(i64, i64),
+    /// ほか: 時と分（秒は捨てる）。
+    Hours(i64, i64),
+}
+
+/// 長さ（秒）を、秒・分と秒・時と分に分ける。負の値は 0 秒。
+pub fn duration_parts(seconds: i64) -> Duration {
     let s = seconds.max(0);
     if s < MINUTE {
-        format!("{s}秒")
+        Duration::Seconds(s)
     } else if s < HOUR {
-        format!("{}分{:02}秒", s / MINUTE, s % MINUTE)
+        Duration::Minutes(s / MINUTE, s % MINUTE)
     } else {
-        format!("{}時間{:02}分", s / HOUR, s % HOUR / MINUTE)
+        Duration::Hours(s / HOUR, s % HOUR / MINUTE)
     }
 }
 
@@ -603,12 +614,15 @@ mod tests {
     }
 
     #[test]
-    fn 長さの字() {
-        assert_eq!(duration_text(18), "18秒");
-        assert_eq!(duration_text(158), "2分38秒");
-        assert_eq!(duration_text(908), "15分08秒");
-        assert_eq!(duration_text(2 * HOUR + 5 * MINUTE + 9), "2時間05分");
-        assert_eq!(duration_text(-3), "0秒");
+    fn 長さの分け方() {
+        assert_eq!(duration_parts(18), Duration::Seconds(18));
+        assert_eq!(duration_parts(158), Duration::Minutes(2, 38));
+        assert_eq!(duration_parts(908), Duration::Minutes(15, 8));
+        assert_eq!(
+            duration_parts(2 * HOUR + 5 * MINUTE + 9),
+            Duration::Hours(2, 5)
+        );
+        assert_eq!(duration_parts(-3), Duration::Seconds(0));
     }
 
     #[test]

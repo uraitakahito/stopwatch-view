@@ -9,9 +9,11 @@ use std::collections::HashMap;
 use egui::{Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use stopwatch_view_app::filter::Chip;
+use stopwatch_view_app::i18n::Lang;
 use stopwatch_view_app::run::Target;
 use stopwatch_view_app::scene::Kind;
-use stopwatch_view_app::timeline::{Input, badge_width, layout};
+use stopwatch_view_app::timeline::{Chips, Input, badge_width, layout};
 use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS};
 use stopwatch_view_app::{App, Request, View};
 use stopwatch_view_core::api::{
@@ -279,8 +281,8 @@ fn 上の段と_4_つの数と_repo_の行と_時刻の字を出す() {
     // 時刻の字は、帯の上と下に 1 つずつ（1 時間ごと）。
     assert_eq!(harness.query_all_by_label("13:00").count(), 2);
     let scene = harness.state().scene();
-    // 板は、見方の札 2・絞りの札 3・数の板 4・帯の板・8 日の帯。
-    assert_eq!(scene.panels.len(), 11);
+    // 板は、見方の札 2・絞りの札 3・言葉の札・数の板 4・帯の板・8 日の帯。
+    assert_eq!(scene.panels.len(), 12);
 }
 
 #[test]
@@ -321,7 +323,8 @@ fn 帯の形の決まり() {
         failure: None,
         stale_since: None,
         reserve: 0.0,
-        repo: None,
+        chips: Chips::default(),
+        lang: Lang::Ja,
         lines: &lines,
     };
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
@@ -363,8 +366,8 @@ fn 帯の形の決まり() {
         .unwrap();
     assert!(last_line < first_tube);
     // 札の幅は、字の幅の見積もり（11 点。日本語の字は 1 字 11 点）と余白: まとめた札は、1 つの札より広い。
-    assert_eq!(badge_width(1, 158), 61.0);
-    assert!(badge_width(3, 158) > 150.0);
+    assert_eq!(badge_width(1, 158, Lang::Ja), 61.0);
+    assert!(badge_width(3, 158, Lang::Ja) > 150.0);
 
     // 1 時間の窓では、太さは 29 秒ほど: 75・158・90 秒の待ちは縞（帯の前）。
     input.window = Window {
@@ -759,8 +762,8 @@ fn 広い画面では帯の画面を狭め_狭い画面では重ねて後ろを�
     assert!(!panel.overlay);
     assert!(wide.state().layout().panel.max.x < panel.rect.min.x);
     assert!((panel.rect.width() / 1600.0 - 0.3).abs() < 0.01);
-    // 板は、帯の画面の 11 枚と、run の板・GitHub の札・試みの札 2 つ。
-    assert_eq!(wide.state().scene().panels.len(), 11 + 4);
+    // 板は、帯の画面の 12 枚と、run の板・GitHub の札・試みの札 2 つ。
+    assert_eq!(wide.state().scene().panels.len(), 12 + 4);
 
     let closed = harness(loaded(""), 1280.0, 800.0);
     let narrow = opened(1280.0, 800.0);
@@ -869,7 +872,7 @@ fn 閉じる_と_esc_で板を閉じ_url_の_hash_から_run_を外す() {
     assert_eq!(harness.state().hash(), "#view=timeline");
     assert_eq!(harness.state().status().panel, "");
     // 帯の画面は、元の幅に戻る。
-    assert_eq!(harness.state().scene().panels.len(), 11);
+    assert_eq!(harness.state().scene().panels.len(), 12);
 
     let mut harness = opened(1280.0, 800.0);
     harness.key_press(egui::Key::Escape);
@@ -1230,8 +1233,8 @@ fn 移りの札を押すと移りの画面になり_数の多い順に上から_
     // build.yml は alpha と beta の 2 枚。上から 9 枚に入らない（数の少ない）beta の lint・test・release は無い。
     assert_eq!(harness.query_all_by_label("build.yml").count(), 2);
     assert!(harness.query_by_label("release.yml").is_none());
-    // 板は、見方の札 2・絞りの札 3・札 9・「ほか」の札 1。
-    assert_eq!(harness.state().scene().panels.len(), 15);
+    // 板は、見方の札 2・絞りの札 3・言葉の札・札 9・「ほか」の札 1。
+    assert_eq!(harness.state().scene().panels.len(), 16);
 }
 
 #[test]
@@ -1239,7 +1242,11 @@ fn 札の図の決まり() {
     let answer = trends_answer();
     let input = trends_screen::Input {
         answer: Some(&answer),
-        repo: Some(ALPHA),
+        chips: Chips {
+            repo: Some(ALPHA),
+            ..Chips::default()
+        },
+        lang: Lang::Ja,
         expanded: false,
         first_row: 0,
         failure: None,
@@ -1285,7 +1292,8 @@ fn 変わりの字は向きの印と初めの日を出す() {
     answer.summaries[1].duration_change_percent = Some(-8.0);
     let input = trends_screen::Input {
         answer: Some(&answer),
-        repo: None,
+        chips: Chips::default(),
+        lang: Lang::Ja,
         expanded: true,
         first_row: 0,
         failure: None,
@@ -1310,7 +1318,8 @@ fn 期間の字の_repo_の数は_離れて並ぶ札の_repo_を_1_つに数え�
     }
     let input = trends_screen::Input {
         answer: Some(&answer),
-        repo: None,
+        chips: Chips::default(),
+        lang: Lang::Ja,
         expanded: false,
         first_row: 0,
         failure: None,
@@ -1376,7 +1385,8 @@ fn 読む間と読めない時は字を出す() {
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let mut input = trends_screen::Input {
         answer: None,
-        repo: None,
+        chips: Chips::default(),
+        lang: Lang::Ja,
         expanded: false,
         first_row: 0,
         failure: None,
@@ -1392,7 +1402,7 @@ fn 読む間と読めない時は字を出す() {
     assert!(has(&input, "読めません: server に届かない"));
     let answer = trends_answer();
     input.answer = Some(&answer);
-    input.repo = Some("example/none");
+    input.chips.repo = Some("example/none");
     assert!(has(
         &input,
         "この repo には、この 8 日に終わった run がありません"
@@ -1427,7 +1437,7 @@ fn 帯の_repo_の行の線を押すと_その_repo_に絞った移りの画面�
             .query_by_label("1 repo ・ 8 日（12-09〜12-17・UTC+9）")
             .is_some()
     );
-    let all = trends_layout(&harness).bar.all.unwrap();
+    let all = trends_layout(&harness).bar.clear[0].unwrap();
     click(&mut harness, all.center());
     assert_eq!(harness.state().repo(), None);
     assert_eq!(harness.state().hash(), "#view=trends");
@@ -1506,4 +1516,306 @@ fn url_の_hash_の_view_trends_と_repo_を読む() {
     assert_eq!(harness.state().status().cards, 4);
     // 移りの画面には、描き直し続ける動きは無い。
     assert!(!harness.state().animating());
+}
+
+// ---- 絞り・URL の `#`・言葉・動きを減らす設定 ----
+
+const LINT: &str = ".github/workflows/lint.yml";
+
+/// beta の 3 本を lint.yml にした行（alpha の 21 本は build.yml）。
+fn mixed_rows() -> Vec<RunRow> {
+    let mut rows = rows();
+    for r in rows.iter_mut().filter(|r| r.repo == BETA) {
+        r.workflow = LINT.to_owned();
+    }
+    rows
+}
+
+/// 起こして、初めに求めた窓に `mixed_rows` で答え、移りにも答えた画面。
+fn loaded_mixed(hash: &str) -> App {
+    let mut app = App::starting(hash, NOW as f64 * 1000.0, JST);
+    for request in app.requests() {
+        match &request {
+            Request::Timelines { window, .. } => {
+                app.answered(&request, 200, &answer(*window, mixed_rows()))
+            }
+            Request::Trends { .. } => app.answered(
+                &request,
+                200,
+                &serde_json::to_vec(&trends_answer()).unwrap(),
+            ),
+            _ => {}
+        }
+    }
+    app
+}
+
+#[test]
+fn workflow_の札で一覧を開き_選ぶと読み直さずに行と数の板を絞り_url_の_hash_に書く() {
+    let mut harness = harness(loaded_mixed(""), 1600.0, 960.0);
+    let chip = harness.state().layout().bar.chips[1];
+    click(&mut harness, chip.center());
+    assert_eq!(harness.state().menu(), Some(Chip::Workflow));
+    assert_eq!(harness.state().status().menu, "workflow");
+    // 窓に始まった run の数。移りの答えの workflow（数は 0）も並べる。
+    assert!(harness.query_by_label("build.yml（21）").is_some());
+    assert!(harness.query_by_label("lint.yml（3）").is_some());
+    assert!(harness.query_by_label("release.yml（0）").is_some());
+    let choice = harness
+        .query_by_label("lint.yml（3）")
+        .unwrap()
+        .rect()
+        .center();
+    click(&mut harness, choice);
+    let app = harness.state_mut();
+    assert_eq!(app.menu(), None);
+    assert_eq!(app.filters().workflow.as_deref(), Some(LINT));
+    assert_eq!(
+        app.hash(),
+        "#view=timeline&workflow=.github/workflows/lint.yml"
+    );
+    assert_eq!(app.status().runs, 3);
+    assert_eq!(app.layout().drawn, 3);
+    // 読み直さない（窓の答えは、まだ新しい）。
+    assert!(
+        !app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Timelines { .. }))
+    );
+    harness.run();
+    assert!(harness.query_by_label("workflow: lint.yml").is_some());
+    // 札の「すべて」で外す。
+    let clear = harness.state().layout().bar.clear[1].unwrap();
+    click(&mut harness, clear.center());
+    assert_eq!(harness.state().filters().workflow, None);
+    assert_eq!(harness.state().status().runs, 24);
+}
+
+#[test]
+fn 結果の絞りは_url_の_hash_から読み_一覧の数は_workflow_の絞りに合う物() {
+    let harness = harness(
+        loaded_mixed("#view=timeline&workflow=.github/workflows/build.yml&result=failure"),
+        1600.0,
+        960.0,
+    );
+    let app = harness.state();
+    assert_eq!(app.status().runs, 1);
+    assert!(harness.query_by_label("結果: 失敗").is_some());
+    let counts: Vec<(String, Option<usize>)> = app
+        .choices(Chip::Result)
+        .into_iter()
+        .map(|c| (c.label, c.count))
+        .collect();
+    // alpha の 21 本: 成功 18・落ちた 1・取り消し 1・走っている 1。
+    assert_eq!(
+        counts,
+        vec![
+            ("すべて".to_owned(), None),
+            ("成功".to_owned(), Some(18)),
+            ("失敗".to_owned(), Some(1)),
+            ("取り消し".to_owned(), Some(1)),
+            ("走っている".to_owned(), Some(1)),
+        ]
+    );
+}
+
+#[test]
+fn 一覧は_esc_と外を押すと閉じ_esc_は_run_の板を閉じない() {
+    let mut harness = opened(1600.0, 960.0);
+    let chip = harness.state().layout().bar.chips[2];
+    click(&mut harness, chip.center());
+    assert_eq!(harness.state().menu(), Some(Chip::Result));
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert_eq!(harness.state().menu(), None);
+    assert!(harness.state().selected().is_some());
+    // 開き直して、外（帯の板の左の端）を押す。
+    click(&mut harness, chip.center());
+    assert_eq!(harness.state().menu(), Some(Chip::Result));
+    let outside = harness.state().layout().panel.left_center() + vec2(4.0, 0.0);
+    click(&mut harness, outside);
+    assert_eq!(harness.state().menu(), None);
+}
+
+#[test]
+fn repo_を替えたら_前の答えを捨てて読む間の字を出し_前の答えを数えない() {
+    let mut harness = harness(loaded_mixed(""), 1600.0, 960.0);
+    assert_eq!(harness.state().status().runs, 24);
+    let chip = harness.state().layout().bar.chips[0];
+    click(&mut harness, chip.center());
+    // repo を絞っていない間は、repo の数も出す。
+    assert!(harness.query_by_label("example/beta（3）").is_some());
+    let choice = harness
+        .query_by_label("example/beta（3）")
+        .unwrap()
+        .rect()
+        .center();
+    click(&mut harness, choice);
+    let app = harness.state_mut();
+    assert_eq!(app.repo(), Some(BETA));
+    let status = app.status();
+    assert_eq!(status.state, "loading");
+    assert_eq!((status.runs, status.drawn), (0, 0));
+    assert_eq!(app.layout().summary.long_waits.len(), 0);
+    assert!(app.requests().iter().any(|r| matches!(
+        r,
+        Request::Timelines { repo: Some(repo), .. } if repo == BETA
+    )));
+    // 絞った間は、ほかの repo の行を読んでいないので、repo の数を出さない。
+    assert!(app.choices(Chip::Repo).iter().all(|c| c.count.is_none()));
+    harness.run();
+    assert!(harness.query_by_label("読んでいます…").is_some());
+    assert!(harness.query_by_label("21 本").is_none());
+}
+
+#[test]
+fn 移りの画面は_workflow_で札を絞り_結果の札は一覧を開かない() {
+    let mut harness = harness(
+        loaded_all("#view=trends&workflow=.github/workflows/build.yml"),
+        1600.0,
+        960.0,
+    );
+    // build.yml は alpha と beta の 2 枚。
+    assert_eq!(harness.state().status().cards, 2);
+    let counts: Vec<(String, Option<usize>)> = harness
+        .state()
+        .choices(Chip::Repo)
+        .into_iter()
+        .map(|c| (c.label, c.count))
+        .collect();
+    assert_eq!(counts[1].0, ALPHA);
+    assert!(counts[1].1.unwrap() > counts[2].1.unwrap());
+    let chip = trends_layout(&harness).bar.chips[2];
+    click(&mut harness, chip.center());
+    assert_eq!(harness.state().menu(), None);
+}
+
+#[test]
+fn url_の_hash_が替われば合わせ_戻ると前の窓と_run_に戻る() {
+    let mut app = loaded("");
+    let moved = "#view=timeline&repo=example/alpha&from=2026-12-16T17:00:00Z&to=2026-12-16T19:00:00Z&run=201";
+    app.apply_hash(moved);
+    assert_eq!(app.hash(), moved);
+    assert_eq!(app.window().seconds(), 2 * 3600);
+    app.apply_hash("#view=trends&repo=example/alpha&lang=en");
+    assert_eq!(app.view(), View::Trends);
+    assert_eq!(app.lang(), Lang::En);
+    app.apply_hash(moved);
+    assert_eq!((app.view(), app.selected()), (View::Timeline, Some(201)));
+    assert_eq!(app.lang(), Lang::Ja);
+    // `from`・`to` が無ければ、今に終わる 6 時間（今に付いて動く）。
+    app.apply_hash("");
+    assert_eq!(app.hash(), "#view=timeline");
+    assert_eq!(app.window().to, NOW);
+    assert_eq!(app.window().seconds(), 6 * 3600);
+}
+
+#[test]
+fn 英語では字を英語の_file_から引く() {
+    let mut harness = harness(loaded("#view=timeline&lang=en"), 1600.0, 960.0);
+    assert_eq!(harness.state().status().lang, "en");
+    for label in [
+        "Timeline",
+        "Trends",
+        "2 repos · 12-17 10:00–16:00 (UTC+9)",
+        "Runs in 6 hours",
+        "Slowest 10% of waits (p90)",
+        "Longest wait",
+        "2m 38s",
+        "4 long waits →",
+        "Failed",
+        "1 run",
+        "21 runs",
+        "repo: All",
+        "workflow: All",
+        "result: All",
+        "日本語",
+        "English",
+        "! ×3 · longest 2m 38s",
+        "8 days (drag to move the time window)",
+    ] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    // 言葉の札で日本語へ（`#` に lang=ja を書く）。
+    let toggle = harness.state().layout().bar.lang;
+    click(&mut harness, toggle.center());
+    assert_eq!(harness.state().lang(), Lang::Ja);
+    assert_eq!(harness.state().hash(), "#view=timeline&lang=ja");
+    assert!(harness.query_by_label("いちばん長い待ち").is_some());
+}
+
+#[test]
+fn ブラウザの言葉は_lang_の無い時だけ使い_hash_に書かない() {
+    let mut app = App::starting("", NOW as f64 * 1000.0, JST);
+    app.set_browser_lang(Lang::En);
+    assert_eq!(app.lang(), Lang::En);
+    assert_eq!(app.hash(), "#view=timeline");
+    let mut app = App::starting("#lang=ja", NOW as f64 * 1000.0, JST);
+    app.set_browser_lang(Lang::En);
+    assert_eq!(app.lang(), Lang::Ja);
+}
+
+#[test]
+fn 動きを減らす設定では_出てくる途中の_run_も出し切り_egui_の動きも_0() {
+    let mut app = loaded("");
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    let request = app.requests().remove(0);
+    let mut more = rows();
+    more.push(row(900, ALPHA, 10, 1, Some(3), Some("success")));
+    app.answered(
+        &request,
+        200,
+        &answer(
+            Window {
+                from: NOW - 6 * 3600,
+                to: NOW,
+            },
+            more,
+        ),
+    );
+    assert_eq!(app.appearing(), 1);
+    // 開いている間に設定が替わった。
+    app.set_reduced_motion(true);
+    assert!(!app.animating());
+    let mut harness = harness(app, 1600.0, 960.0);
+    assert_eq!(harness.ctx.global_style().animation_time, 0.0);
+    assert!(
+        !harness
+            .state()
+            .scene()
+            .instances
+            .iter()
+            .any(|i| i.kind == Kind::Ring as u8 as f32 && i.alpha < 0.9)
+    );
+    harness.state_mut().set_reduced_motion(false);
+    harness.run();
+    assert!(harness.ctx.global_style().animation_time > 0.0);
+}
+
+#[test]
+fn 移りの_hash_に戻っても_帯の動かした窓はそのまま() {
+    let mut harness = harness(loaded_all(""), 1600.0, 960.0);
+    // 長い待ちの板を押して窓を動かす。
+    let card = harness.state().layout().long_card.center();
+    click(&mut harness, card);
+    let moved = harness.state().window();
+    assert_ne!(moved.to, NOW);
+    let selected = harness.state().selected();
+    // 移りへ（履歴を増やす）、言葉を替える（履歴を増やす）、戻る（前の移りの `#`）。
+    let tab = harness.state().layout().bar.tabs[1];
+    click(&mut harness, tab.center());
+    let trends_hash = harness.state().hash();
+    assert_eq!(trends_hash, "#view=trends");
+    let toggle = trends_layout(&harness).bar.lang;
+    click(&mut harness, toggle.center());
+    assert_eq!(harness.state().hash(), "#view=trends&lang=en");
+    harness.state_mut().apply_hash(&trends_hash);
+    harness.run();
+    assert_eq!(harness.state().lang(), Lang::Ja);
+    // 帯へ替えると、動かした窓と選んだ run のまま。
+    let tab = trends_layout(&harness).bar.tabs[0];
+    click(&mut harness, tab.center());
+    assert_eq!(harness.state().view(), View::Timeline);
+    assert_eq!(harness.state().window(), moved);
+    assert_eq!(harness.state().selected(), selected);
 }

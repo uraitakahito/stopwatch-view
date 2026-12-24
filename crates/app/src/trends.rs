@@ -10,19 +10,20 @@
 //!   中抜きの点）、その後ろに遅い 1 割（p90）までの淡い面、待ちの中ほどの細い琥珀色の点線（縦は待ちだけの上の端。右に「待ち」）、
 //!   下に日の目盛り（初めと終わりに `MM-DD`）と、落ちた試みの在る日の「×」。
 //! - 点を押すと、その日（その地の 00:00〜24:00）を窓にして、その repo に絞った帯の画面へ。
+//! - 札は、repo と workflow の絞りに合う物だけ（結果では絞らない。上の段の結果の札は淡い）。
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{Align2, Pos2, Rect, pos2, vec2};
 use stopwatch_view_core::api::{TrendDay, TrendSummary, TrendsAnswer};
-use stopwatch_view_core::timeline::duration_text;
 use stopwatch_view_core::trends::{
     MIN_RUNS_FOR_CHANGE, busiest, change_text, local_days, nice_ceiling,
 };
 
 use crate::View;
+use crate::i18n::Lang;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
-use crate::timeline::{Bar, LAPTOP, Text, offset_text, text, top_bar};
+use crate::timeline::{Bar, Chips, LAPTOP, Text, offset_text, text, top_bar};
 
 /// 既定で出す札の数（3 列なら 3 段）。
 pub const TOP_CARDS: usize = 9;
@@ -42,8 +43,10 @@ const CHANGE_COLOR: f64 = 10.0;
 #[derive(Clone, Copy, Debug)]
 pub struct Input<'a> {
     pub answer: Option<&'a TrendsAnswer>,
-    /// 絞った repo。
-    pub repo: Option<&'a str>,
+    /// 絞り（札は repo と workflow で絞る。結果は上の段の札に出すだけ）。
+    pub chips: Chips<'a>,
+    /// 字の言葉。
+    pub lang: Lang,
     /// みなを出すか（でなければ、上から [`TOP_CARDS`] 枚）。
     pub expanded: bool,
     /// 上に出す段の番号（入りきらない時に、ホイールで送る）。
@@ -100,6 +103,8 @@ pub fn columns(width: f32) -> usize {
 pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     let (w, h) = (screen.width(), screen.height());
     let o = screen.min;
+    let lang = input.lang;
+    let (repo, workflow) = (input.chips.repo, input.chips.workflow);
     let mut scene = Scene::default();
     let mut texts = Vec::new();
 
@@ -108,7 +113,10 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         input.answer.map_or((&[], &[]), |a| (&a.summaries, &a.days));
     let order: Vec<usize> = busiest(summaries, days)
         .into_iter()
-        .filter(|&k| input.repo.is_none_or(|r| summaries[k].repo == r))
+        .filter(|&k| {
+            repo.is_none_or(|r| summaries[k].repo == r)
+                && workflow.is_none_or(|w| summaries[k].workflow == w)
+        })
         .collect();
     let slots: Vec<String> = input.answer.map_or_else(Vec::new, |a| {
         local_days(
@@ -124,18 +132,23 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             // 札は数の順なので、同じ repo が離れて並ぶ。
             let repos: BTreeSet<&str> = order.iter().map(|&k| summaries[k].repo.as_str()).collect();
             let short = |d: Option<&String>| d.and_then(|d| d.get(5..)).unwrap_or("").to_owned();
-            format!(
-                "{} repo ・ 8 日（{}〜{}・{}）",
-                repos.len(),
-                short(slots.first()),
-                short(slots.last()),
-                offset_text(i64::from(a.offset_minutes) * 60)
+            lang.f(
+                "trends-period",
+                &[
+                    ("repos", repos.len().into()),
+                    ("from", short(slots.first()).into()),
+                    ("to", short(slots.last()).into()),
+                    (
+                        "offset",
+                        offset_text(i64::from(a.offset_minutes) * 60).into(),
+                    ),
+                ],
             )
         }
-        None => "8 日".to_owned(),
+        None => lang.t("trends-period-empty"),
     };
     if input.answer.is_some_and(|a| a.truncated) {
-        period.push_str(" ・ 行の上限で切った（終わりの側が欠けている）");
+        period = lang.f("with-truncated", &[("text", period.into())]);
     }
     let bar = top_bar(
         &mut scene,
@@ -143,7 +156,8 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         screen,
         View::Trends,
         period,
-        input.repo,
+        input.chips,
+        lang,
     );
 
     // ---- 札 ----
@@ -197,23 +211,22 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             days,
             mine,
             &slots,
+            lang,
         );
         drawn += 1;
     }
     if order.is_empty() {
         let (message, color) = match (input.answer, input.failure) {
-            (None, Some(why)) => (format!("読めません: {why}"), theme::RED),
-            (None, None) => ("読んでいます…".to_owned(), theme::MUTE),
-            (Some(_), _) => match input.repo {
-                Some(_) => (
-                    "この repo には、この 8 日に終わった run がありません".to_owned(),
-                    theme::MUTE,
-                ),
-                None => (
-                    "この 8 日に終わった run はありません".to_owned(),
-                    theme::MUTE,
-                ),
-            },
+            (None, Some(why)) => (lang.f("failed", &[("why", why.into())]), theme::RED),
+            (None, None) => (lang.t("loading"), theme::MUTE),
+            (Some(_), _) => {
+                let key = match (repo, workflow) {
+                    (_, Some(_)) => "trends-none-workflow",
+                    (Some(_), None) => "trends-none-repo",
+                    (None, None) => "trends-none",
+                };
+                (lang.t(key), theme::MUTE)
+            }
         };
         texts.push(text(
             grid.center(),
@@ -229,7 +242,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     texts.push(text(
         pos2(o.x + 30.0, foot_y),
         Align2::LEFT_CENTER,
-        "線 = 日ごとの run の秒の中ほど ・ 面 = 遅い 1 割（p90）まで ・ 中抜きの点 = その日の run が 5 本より少ない ・ 点線 = 待ちの中ほど ・ × = 落ちた",
+        lang.t("trends-legend"),
         11.0,
         theme::MUTE,
     ));
@@ -237,9 +250,9 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     let mut right = o.x + w - 30.0;
     if order.len() > TOP_CARDS {
         let label = if input.expanded {
-            format!("上から {TOP_CARDS} 個に戻す ▴")
+            lang.f("cards-less", &[("n", TOP_CARDS.into())])
         } else {
-            format!("ほか {} 個 ▾", order.len() - TOP_CARDS)
+            lang.f("cards-more", &[("n", (order.len() - TOP_CARDS).into())])
         };
         let width = label.chars().count() as f32 * 11.0 + 24.0;
         let rect = Rect::from_min_max(
@@ -263,7 +276,14 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         texts.push(text(
             pos2(right, foot_y),
             Align2::RIGHT_CENTER,
-            format!("{first}〜{last} 個目 / {listed} 個（ホイールで送る）"),
+            lang.f(
+                "cards-range",
+                &[
+                    ("first", first.into()),
+                    ("last", last.into()),
+                    ("n", listed.into()),
+                ],
+            ),
             11.0,
             theme::MUTE,
         ));
@@ -296,6 +316,7 @@ fn card(
     days: &[TrendDay],
     mine: &[usize],
     slots: &[String],
+    lang: Lang,
 ) {
     scene.panels.push(Panel { rect, round: 16.0 });
     let repo = s.repo.rsplit('/').next().unwrap_or(&s.repo);
@@ -318,7 +339,7 @@ fn card(
     texts.push(text(
         pos2(right, rect.min.y + 40.0),
         Align2::RIGHT_CENTER,
-        duration_text(s.latest_median_duration_seconds),
+        lang.duration(s.latest_median_duration_seconds),
         24.0,
         theme::FG,
     ));
@@ -330,7 +351,13 @@ fn card(
     };
     let since = s.first_day.get(5..).unwrap_or_default();
     let change_line = match change {
-        Some(_) => format!("{}（{since} 比）", change_text(change)),
+        Some(_) => lang.f(
+            "change-since",
+            &[
+                ("change", change_text(change).into()),
+                ("since", since.into()),
+            ],
+        ),
         None => change_text(None),
     };
     texts.push(text(
@@ -343,10 +370,14 @@ fn card(
     texts.push(text(
         pos2(right, rect.min.y + 83.0),
         Align2::RIGHT_CENTER,
-        format!(
-            "待ち 中ほど {}",
-            s.latest_median_wait_seconds
-                .map_or_else(|| "—".to_owned(), duration_text)
+        lang.f(
+            "median-wait",
+            &[(
+                "d",
+                s.latest_median_wait_seconds
+                    .map_or_else(|| "—".to_owned(), |d| lang.duration(d))
+                    .into(),
+            )],
         ),
         11.0,
         theme::MUTE,
@@ -467,7 +498,7 @@ fn card(
         texts.push(text(
             pos2(chart.max.x + 6.0, last.y),
             Align2::LEFT_CENTER,
-            "待ち",
+            lang.t("wait-label"),
             10.0,
             theme::AMBER,
         ));

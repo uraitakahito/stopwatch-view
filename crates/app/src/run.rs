@@ -15,9 +15,10 @@ use stopwatch_view_core::api::{AttemptDetail, JobRow, RunAnswer, StepRow};
 use stopwatch_view_core::run::{
     job_order, job_seconds, longest_job, scale, step_order, step_seconds, top_steps,
 };
-use stopwatch_view_core::timeline::{duration_text, estimate_width, times};
+use stopwatch_view_core::timeline::{estimate_width, times};
 use stopwatch_view_core::trends::failed;
 
+use crate::i18n::Lang;
 use crate::scene::{Instance, Kind, Panel, Scene};
 use crate::theme;
 use crate::timeline::{GREY, LAPTOP, Text, result_text, stamp, text};
@@ -63,6 +64,8 @@ pub struct Input<'a> {
     pub now: i64,
     /// その地の時刻の、UTC から東への秒。
     pub offset: i64,
+    /// 字の言葉。
+    pub lang: Lang,
 }
 
 /// 押す所の行き先。
@@ -193,15 +196,16 @@ pub fn fit(full: &str, size: f32, width: f32) -> String {
     out
 }
 
-/// 時の目盛りの字（`30秒`・`2分`・`1時間`）。
-fn tick_text(seconds: i64) -> String {
-    if seconds % 3600 == 0 && seconds > 0 {
-        format!("{}時間", seconds / 3600)
+/// 時の目盛りの字（`30秒`・`2分`・`1時間`、`30s`・`2m`・`1h`）。
+fn tick_text(seconds: i64, lang: Lang) -> String {
+    let (key, n) = if seconds % 3600 == 0 && seconds > 0 {
+        ("tick-hours", seconds / 3600)
     } else if seconds % 60 == 0 {
-        format!("{}分", seconds / 60)
+        ("tick-minutes", seconds / 60)
     } else {
-        format!("{seconds}秒")
-    }
+        ("tick-seconds", seconds)
+    };
+    lang.f(key, &[("n", n.into())])
 }
 
 /// 結果の字と色（落ちた試みは「×」を前に。色だけで分けない）。
@@ -227,6 +231,7 @@ fn chosen(answer: &RunAnswer, attempt: Option<u32>) -> Option<&AttemptDetail> {
 /// 板を置く。
 pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     let (rect, overlay) = frame(screen);
+    let lang = input.lang;
     let mut out = Placed {
         rect,
         overlay,
@@ -256,7 +261,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             out.texts.push(text(
                 rect.center(),
                 Align2::CENTER_CENTER,
-                "読んでいます…",
+                lang.t("loading"),
                 14.0,
                 theme::MUTE,
             ));
@@ -267,7 +272,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
                 rect.center(),
                 Align2::CENTER_CENTER,
                 fit(
-                    &format!("読めません: {why}"),
+                    &lang.f("failed", &[("why", why.into())]),
                     14.0,
                     rect.width() - 2.0 * PAD,
                 ),
@@ -281,7 +286,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         out.texts.push(text(
             rect.center(),
             Align2::CENTER_CENTER,
-            "試みがありません",
+            lang.t("no-attempts"),
             14.0,
             theme::MUTE,
         ));
@@ -310,15 +315,15 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     out.texts.push(text(
         pos2(left, rect.min.y + 58.0),
         Align2::LEFT_CENTER,
-        fit(run.title.as_deref().unwrap_or("（題なし）"), 18.0, inner),
+        fit(
+            &run.title.clone().unwrap_or_else(|| lang.t("no-title")),
+            18.0,
+            inner,
+        ),
         18.0,
         theme::FG,
     ));
-    let mut line = vec![
-        run.branch
-            .clone()
-            .unwrap_or_else(|| "（branch なし）".to_owned()),
-    ];
+    let mut line = vec![run.branch.clone().unwrap_or_else(|| lang.t("no-branch"))];
     line.push(run.event.clone());
     line.push(stamp(run.queued_at.unix_timestamp(), input.offset));
     out.texts.push(text(
@@ -331,16 +336,26 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     let t = times(run, input.now);
     let wait = t
         .wait
-        .map_or_else(|| "分からない".to_owned(), duration_text);
+        .map_or_else(|| lang.t("unknown"), |d| lang.duration(d));
     let length = match run.duration_seconds {
-        Some(d) => duration_text(d),
-        None => format!("{}（続いている）", duration_text(t.end - t.start)),
+        Some(d) => lang.duration(d),
+        None => lang.f(
+            "still-running",
+            &[("d", lang.duration(t.end - t.start).into())],
+        ),
     };
-    let (result, color) = result_look(run.conclusion.as_deref(), result_text(run));
+    let (result, color) = result_look(run.conclusion.as_deref(), &result_text(run, lang));
     out.texts.push(text(
         pos2(left, rect.min.y + 108.0),
         Align2::LEFT_CENTER,
-        format!("{result} ・ 待ち {wait} ・ 長さ {length}"),
+        lang.f(
+            "run-head",
+            &[
+                ("result", result.into()),
+                ("wait", wait.into()),
+                ("length", length.into()),
+            ],
+        ),
         13.0,
         color,
     ));
@@ -372,7 +387,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             out.texts.push(text(
                 r.center(),
                 Align2::CENTER_CENTER,
-                format!("{} 度目", a.run.attempt),
+                lang.f("attempt-nth", &[("n", a.run.attempt.into())]),
                 12.0,
                 if on { theme::FG } else { theme::MUTE },
             ));
@@ -393,7 +408,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     out.texts.push(text(
         button.min + vec2(18.0, 17.0),
         Align2::LEFT_CENTER,
-        "GitHub で開く ↗",
+        lang.t("open-github"),
         13.0,
         theme::ACCENT,
     ));
@@ -437,7 +452,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     out.texts.push(text(
         pos2(left, y + 8.0),
         Align2::LEFT_CENTER,
-        format!("job（{}）", jobs.len()),
+        lang.f("jobs-head", &[("n", jobs.len().into())]),
         12.0,
         theme::MUTE,
     ));
@@ -469,7 +484,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         out.texts.push(text(
             pos2(x, rows_top + rows_h + 10.0),
             Align2::CENTER_CENTER,
-            tick_text(tick),
+            tick_text(tick, lang),
             10.0,
             theme::MUTE,
         ));
@@ -493,13 +508,23 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             rect: row,
             target: Target::Job(job.id),
         });
-        job_row(&mut out, job, input.now, ry, left, name_w, (lx, lw), &x_of);
+        job_row(
+            &mut out,
+            job,
+            input.now,
+            ry,
+            left,
+            name_w,
+            (lx, lw),
+            &x_of,
+            lang,
+        );
     }
     if job_more > 0 {
         out.texts.push(text(
             pos2(left, rows_top + JOB_ROW * job_shown as f32 + JOB_ROW / 2.0),
             Align2::LEFT_CENTER,
-            format!("ほか {job_more} 個"),
+            lang.f("more-items", &[("n", job_more.into())]),
             12.0,
             theme::MUTE,
         ));
@@ -511,16 +536,19 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         return out;
     };
     let job = &jobs[k];
-    let how = if input.all_steps {
-        "run の順"
+    let how = lang.t(if input.all_steps {
+        "steps-run-order"
     } else {
-        "長い順"
-    };
+        "steps-longest"
+    });
     out.texts.push(text(
         pos2(left, sy),
         Align2::LEFT_CENTER,
         fit(
-            &format!("{} の step（{how}）", job.name),
+            &lang.f(
+                "steps-head",
+                &[("job", job.name.as_str().into()), ("how", how.into())],
+            ),
             12.0,
             inner - 80.0,
         ),
@@ -531,7 +559,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         out.texts.push(text(
             pos2(left, sy + 26.0),
             Align2::LEFT_CENTER,
-            "step はありません",
+            lang.t("no-steps"),
             12.0,
             theme::MUTE,
         ));
@@ -541,11 +569,11 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     out.texts.push(text(
         toggle.right_center() - vec2(4.0, 0.0),
         Align2::RIGHT_CENTER,
-        if input.all_steps {
-            "長い順"
+        lang.t(if input.all_steps {
+            "steps-longest"
         } else {
-            "すべて"
-        },
+            "all"
+        }),
         12.0,
         theme::ACCENT,
     ));
@@ -582,13 +610,14 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             (bx, bw_max),
             longest,
             pw,
+            lang,
         );
     }
     if more > 0 {
         out.texts.push(text(
             pos2(left, sy + 16.0 + STEP_ROW * shown as f32 + STEP_ROW / 2.0),
             Align2::LEFT_CENTER,
-            format!("ほか {more} 個"),
+            lang.f("more-items", &[("n", more.into())]),
             12.0,
             theme::MUTE,
         ));
@@ -607,6 +636,7 @@ fn job_row(
     name_w: f32,
     (lx, lw): (f32, f32),
     x_of: &impl Fn(i64) -> f32,
+    lang: Lang,
 ) {
     let mid = ry + JOB_ROW / 2.0;
     let right = left + name_w + 8.0 + lw + 8.0 + 118.0;
@@ -619,7 +649,7 @@ fn job_row(
         if carried { theme::MUTE } else { theme::FG },
     ));
     let length = job_seconds(job, now);
-    let length_text = length.map_or_else(|| "—".to_owned(), duration_text);
+    let length_text = length.map_or_else(|| "—".to_owned(), |d| lang.duration(d));
     let length_w = estimate_width(&length_text, 11.0);
     out.texts.push(text(
         pos2(right, mid),
@@ -636,7 +666,7 @@ fn job_row(
         out.texts.push(text(
             pos2(lx, mid),
             Align2::LEFT_CENTER,
-            "前の試みから",
+            lang.t("carried-over"),
             11.0,
             theme::MUTE.gamma_multiply(0.6),
         ));
@@ -646,7 +676,7 @@ fn job_row(
         out.texts.push(text(
             pos2(right - length_w - 8.0, mid),
             Align2::RIGHT_CENTER,
-            format!("待ち {}", duration_text(w)),
+            lang.f("wait-of", &[("d", lang.duration(w).into())]),
             11.0,
             if w >= 30 { theme::AMBER } else { theme::MUTE },
         ));
@@ -659,7 +689,7 @@ fn job_row(
         out.texts.push(text(
             pos2(lx, mid),
             Align2::LEFT_CENTER,
-            result_text_job(job),
+            lang.t(result_key_job(job)),
             11.0,
             theme::MUTE,
         ));
@@ -709,17 +739,18 @@ fn job_row(
     }
 }
 
-/// 動かなかった job の字。
-fn result_text_job(job: &JobRow) -> &'static str {
-    match (job.conclusion.as_deref(), job.status.as_str()) {
-        (Some("skipped"), _) => "飛ばした",
-        (Some("cancelled"), _) => "取り消し",
-        (Some(_), _) => "動かなかった",
-        (None, _) => "待っている",
+/// 動かなかった job の字の名。
+fn result_key_job(job: &JobRow) -> &'static str {
+    match job.conclusion.as_deref() {
+        Some("skipped") => "result-skipped",
+        Some("cancelled") => "result-cancelled",
+        Some(_) => "result-not-run",
+        None => "result-queued",
     }
 }
 
 /// step の 1 行: 名・帯・長さ。
+#[allow(clippy::too_many_arguments)]
 fn step_row(
     out: &mut Placed,
     step: &StepRow,
@@ -728,6 +759,7 @@ fn step_row(
     (bx, bw_max): (f32, f32),
     longest: i64,
     pw: f32,
+    lang: Lang,
 ) {
     let mid = ry + STEP_ROW / 2.0;
     let seconds = step_seconds(step);
@@ -763,7 +795,7 @@ fn step_row(
     out.scene
         .instances
         .push(Instance::shape(kind, bar, h / 2.0, color, 1.0, 0.95));
-    let mut label = duration_text(d);
+    let mut label = lang.duration(d);
     if kind == Kind::Fail {
         label = format!("× {label}");
     }
@@ -794,10 +826,12 @@ mod tests {
 
     #[test]
     fn 目盛りの字() {
-        assert_eq!(tick_text(0), "0分");
-        assert_eq!(tick_text(30), "30秒");
-        assert_eq!(tick_text(120), "2分");
-        assert_eq!(tick_text(7200), "2時間");
+        assert_eq!(tick_text(0, Lang::Ja), "0分");
+        assert_eq!(tick_text(30, Lang::Ja), "30秒");
+        assert_eq!(tick_text(120, Lang::Ja), "2分");
+        assert_eq!(tick_text(7200, Lang::Ja), "2時間");
+        assert_eq!(tick_text(30, Lang::En), "30s");
+        assert_eq!(tick_text(7200, Lang::En), "2h");
     }
 
     #[test]

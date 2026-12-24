@@ -36,7 +36,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `crates/server/` | server（package `stopwatch-view`・binary `stopwatch-view-server`）。`src/config.rs` 設定・`src/guard.rs` アクセス制御（パスごとの時間切れも）・`src/errors.rs` 断る答えの形と字・`src/lib.rs` パス（`/healthz` と、層の重ね方）と設定の既定・`src/web.rs` 画面を配るパス・`src/licenses.rs` 許しの文のパス（`/licenses/<名>`）・`src/api.rs` 画面が読むパス（`/api/…`。[画面が読む API](api.md)）・`src/upstream.rs` actions-stopwatch を呼ぶ所・`src/cache.rs` 読んだ答えの控え・`build.rs` build した画面（無ければ代わりの物）を埋め込む支度。試験の偽の actions-stopwatch は `tests/common/stopwatch.rs` |
 | `crates/server/web-src/` | 画面の入口の HTML・style・起こす script・tab の印（`index.html`・`app.css`・`boot.js`・`favicon.svg`）。inline の script・style は書かない（CSP が断る） |
 | `crates/server/web/` | build した画面（`stopwatch_view.js`・`stopwatch_view_bg.wasm`）。`ci/build-web.sh` が置く。**git には入れない** |
-| `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`。読む物を出し、答えを受ける）・`src/timeline.rs` 時間の帯の置き方（答えと窓と大きさから板・形・字・当たりを作る純な関数）・`src/scene.rs` 光の段が描く物（形・板・面）・`src/light.rs` 光の段の並び・`src/light/*.wgsl` 段の shader・`src/light/run.rs` 段を GPU で動かす所（wasm の時だけ）・`src/bench.rs` 描く速さを測る入口・`src/theme.rs` 色・`src/web.rs` ブラウザの入口（wasm の時だけ。同じ源の server を `ehttp` で読む・URL の `#`・`data-` の欄）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen・bytemuck・ehttp は wasm の時だけの依存 |
+| `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`。読む物を出し、答えを受ける）・`src/timeline.rs` 時間の帯の置き方（答えと窓と大きさから板・形・字・当たりを作る純な関数）・`src/scene.rs` 光の段が描く物（形・板・面）・`src/light.rs` 光の段の並び・`src/light/*.wgsl` 段の shader・`src/light/run.rs` 段を GPU で動かす所（wasm の時だけ）・`src/bench.rs` 描く速さを測る入口・`src/theme.rs` 色・`src/filter.rs` 絞り（repo・workflow・結果）・`src/hash.rs` URL の `#` を読む・書く純な関数・`src/i18n.rs` 字の言葉（`locales/ja/main.ftl`・`locales/en/main.ftl` を埋め込む。Fluent）・`src/web.rs` ブラウザの入口（wasm の時だけ。同じ源の server を `ehttp` で読む・URL の `#`・`data-` の欄）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen・bytemuck・ehttp は wasm の時だけの依存 |
 | `crates/core/` | 芯（package `stopwatch-view-core`）。`src/api.rs` server が画面に返す答えの形（serde）・`src/trends.rs` 速さの移りの計算・`src/timeline.rs` 時間の帯の窓・段・目盛り・待ちの札・窓の数（どれも純な関数。決まりは [画面](screen.md)）。画面を持たず、async でもない。server と画面の両方が使う（wasm でも build する。呼ぶ側の crate には依らない） |
 | `crates/actions-stopwatch-client/` | actions-stopwatch を呼ぶ側の crate（package `actions_stopwatch_client`）。`model/` の定義から `ci/gen.sh` が作った物で、**手で直さない** |
 | `model/` | actions-stopwatch の定義（Smithy）。`actions-stopwatch/` は actions-stopwatch の release の tag の `model/model/` をそのまま写した物、`smithy-build.json` は呼ぶ側の crate だけを作る設定、`smithy-lock.json` は生成器とその依存の jar の一覧（`ci/gen.sh --lock` が書く） |
@@ -63,12 +63,38 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 描き、左上に、描き方・`devicePixelRatio`・canvas の画素の数・終わりの 2 秒の FPS・枚の間（`performance.now()` の差）の p50 と p95 を
 出す。GPU の無い環境（SwiftShader など）の値は、測りにならない。
 
+## 重さの測り
+
+2026-12-24 に、Apple M4（Metal。Chrome は ANGLE を通して描く）の、GPU を使う headless の Chrome で、描き方「ガラスと光」を、
+`#bench=<帯の数>`（時の窓を毎枚動かし続ける）で測った値。
+
+| 画素 | 帯 | fps（2 秒の平均） | 枚の間 p50 | p95 |
+|---|---|---|---|---|
+| 1600×942（dpr 2 と名乗るが、canvas は 1600×942 のまま） | 5000 | 59.4 | 16.9 ms | 21.9 ms |
+| 3200×1902（dpr 2 の 1600 の画面と同じ画素の数） | 5000 | 60.1 | 17.0 ms | 21.0 ms |
+| 3840×2142 | 5000 | 60.1 | 17.1 ms | 22.1 ms |
+| 3200×1902 | 10000 | 60.1 | 16.8 ms | 21.0 ms |
+
+- 60 fps は、画面の書き替えに合わせた上限。的は dpr 2 で 55 fps で、届いたので、ぼかしの段は減らしていない。
+- 「光なし」の描き方は、URL で選べないので測っていない。
+- Chrome の画面の大きさの見せかけ（device metrics の emulation）では、eframe が canvas の画素の数を増やさなかった。だから dpr 2 の
+  画面は、同じ画素の数の canvas（3200×1902）で測った。
+
+測り直す時:
+
+1. 相手の actions-stopwatch か、e2e の作り物の相手（`e2e/stub.mjs`）に向けて server を起こす（[動かす](run.md)）。帯は作り物なので、
+   読む行は要らない。
+2. GPU を使うブラウザで `http://127.0.0.1:<port>/#bench=5000` を開く（手元で試す port は 18820。帯の数は `#bench=` の数）。
+   canvas の画素の数は、窓の大きさと画素の比で決まる。
+3. 2 秒ほど待ち、左上の字（描き方・`devicePixelRatio`・canvas の画素の数・fps・枚の間の p50 と p95）を読む。
+
 ## ブラウザの試験
 
 `e2e/` は、画面を本物のブラウザ（Playwright の Chromium）で開く試験です。偽の actions-stopwatch（`e2e/stub.mjs`）と、同じ commit の `stopwatch-view-server` を、それぞれ `127.0.0.1:0` で起こし、起きた行の `listen=` から port を読んで向けます（`e2e/playwright.config.ts`）。Node の版は `e2e/.node-version`、依存は `e2e/pnpm-lock.yaml` のとおりで、公開から 2 日たっていない版は入れません（`e2e/pnpm-workspace.yaml`）。
 
-- 見る物: 開くと console の誤りと CSP の違反が無く、帯を描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く・読めた後に actions-stopwatch の代わりが落ちる（`POST /__control/down`）と `data-state` が `stale` になる。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
+- 見る物: 開くと console の誤りと CSP の違反が無く、帯を描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く・読めた後に actions-stopwatch の代わりが落ちる（`POST /__control/down`）と `data-state` が `stale` になる・`#` の `workflow=` で数の板の数が減る・絞りの札で一覧を開き Esc で閉じる・`lang=en` で英語（無ければブラウザの言葉）・見方を替えた後に戻ると前の見方。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
 - 見本の行（`e2e/stub-data.json`）は、`e2e/make-stub-data.mjs` が決まった種の乱数で作り、repo に入れます（作り直すのは `cd e2e && pnpm stub-data`）。本物から取るのは数の形（repo・workflow・run の数・待ちと長さの分位・落ちた数・重なり）だけで、名と字はみな作り物です。時刻は終わりからの秒で持ち、`stub.mjs` が起きた時の今に合わせてずらします。
+- 公開の文書・README・PR に載せる写しは、e2e の作り物の相手（`e2e/stub.mjs`）から撮る。本物の相手の repo の名を写さない。
 - 起こす server は、既定では `cargo build` してから `target/debug/stopwatch-view-server` を使います。`STOPWATCH_VIEW_E2E_SERVER` で binary を、`STOPWATCH_VIEW_E2E_CHANNEL` で入っているブラウザ（`chrome` など）を指せます。Chromium は `pnpm exec playwright install --only-shell chromium` で入れます。
 
 ## ci/ の script
