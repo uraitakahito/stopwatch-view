@@ -67,7 +67,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 
 `e2e/` は、画面を本物のブラウザ（Playwright の Chromium）で開く試験です。偽の actions-stopwatch（`e2e/stub.mjs`）と、同じ commit の `stopwatch-view-server` を、それぞれ `127.0.0.1:0` で起こし、起きた行の `listen=` から port を読んで向けます（`e2e/playwright.config.ts`）。Node の版は `e2e/.node-version`、依存は `e2e/pnpm-lock.yaml` のとおりで、公開から 2 日たっていない版は入れません（`e2e/pnpm-workspace.yaml`）。
 
-- 見る物: 開くと console の誤りと CSP の違反が無く、帯を描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
+- 見る物: 開くと console の誤りと CSP の違反が無く、帯を描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く・読めた後に actions-stopwatch の代わりが落ちる（`POST /__control/down`）と `data-state` が `stale` になる。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
 - 見本の行（`e2e/stub-data.json`）は、`e2e/make-stub-data.mjs` が決まった種の乱数で作り、repo に入れます（作り直すのは `cd e2e && pnpm stub-data`）。本物から取るのは数の形（repo・workflow・run の数・待ちと長さの分位・落ちた数・重なり）だけで、名と字はみな作り物です。時刻は終わりからの秒で持ち、`stub.mjs` が起きた時の今に合わせてずらします。
 - 起こす server は、既定では `cargo build` してから `target/debug/stopwatch-view-server` を使います。`STOPWATCH_VIEW_E2E_SERVER` で binary を、`STOPWATCH_VIEW_E2E_CHANNEL` で入っているブラウザ（`chrome` など）を指せます。Chromium は `pnpm exec playwright install --only-shell chromium` で入れます。
 

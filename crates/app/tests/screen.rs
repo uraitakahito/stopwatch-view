@@ -10,7 +10,7 @@ use egui::{Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
 use stopwatch_view_app::scene::Kind;
-use stopwatch_view_app::timeline::{BADGE_WIDTH, Input, layout};
+use stopwatch_view_app::timeline::{Input, badge_width, layout};
 use stopwatch_view_app::{App, Request};
 use stopwatch_view_core::api::{RunRow, Span, TimelinesAnswer};
 use stopwatch_view_core::timeline::Window;
@@ -307,6 +307,7 @@ fn 帯の形の決まり() {
         truncated: false,
         loading: false,
         failure: None,
+        stale_since: None,
     };
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let placed = layout(&input, screen);
@@ -346,8 +347,9 @@ fn 帯の形の決まり() {
         .rposition(|i| i.kind == Kind::Line as u8 as f32 && (i.alpha - 0.16).abs() < 1e-6)
         .unwrap();
     assert!(last_line < first_tube);
-    // 札の幅は、まとめの幅と同じ。
-    assert_eq!(BADGE_WIDTH, 64.0);
+    // 札の幅は、字の幅の見積もり（11 点。日本語の字は 1 字 11 点）と余白: まとめた札は、1 つの札より広い。
+    assert_eq!(badge_width(1, 158), 61.0);
+    assert!(badge_width(3, 158) > 150.0);
 
     // 1 時間の窓では、太さは 29 秒ほど: 75・158・90 秒の待ちは縞（帯の前）。
     input.window = Window {
@@ -407,8 +409,11 @@ fn 長い待ちの板を押すと_順に窓を寄せる() {
         harness.state().hash(),
         "#view=timeline&from=2026-12-17T01:36:00Z&to=2026-12-17T07:36:00Z&run=200"
     );
-    click(&mut harness, card);
-    assert_eq!(harness.state().selected(), Some(201));
+    // 次からは、前に選んだ run より後に始まった長い待ち（窓を動かして窓の内の一覧が替わっても、飛ばさず、繰り返さない）。
+    for id in [201, 202, 203, 200, 201] {
+        click(&mut harness, card);
+        assert_eq!(harness.state().selected(), Some(id));
+    }
 }
 
 #[test]
@@ -467,8 +472,79 @@ fn 新しい_run_は_出てくる間だけ動き_動きを減らす設定では_
                 more,
             ),
         );
-        assert_eq!(app.animating(), !reduced);
+        assert_eq!(app.appearing(), if reduced { 0 } else { 1 });
         app.set_now((NOW + 15) as f64 * 1000.0 + 500.0);
         assert!(!app.animating());
     }
+}
+
+#[test]
+fn 窓を動かした後の答えでは_新しい_run_を動かさない() {
+    let mut harness = harness(loaded(""), 1600.0, 960.0);
+    // 長い待ちの板を押して、窓を 2 時間前の所へ動かす（今に付いて動くのをやめる）。
+    let card = harness.state().layout().long_card.center();
+    click(&mut harness, card);
+    let app = harness.state_mut();
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    let request = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Timelines { .. }))
+        .unwrap();
+    let mut more = rows();
+    more.push(row(900, ALPHA, 10, 1, Some(3), Some("success")));
+    let window = app.window();
+    app.answered(&request, 200, &answer(window, more));
+    assert_eq!(app.appearing(), 0);
+}
+
+#[test]
+fn 読み直せなければ_前の答えを出したまま_最後に読めた時刻を出す() {
+    let mut app = loaded("");
+    assert_eq!(app.status().state, "ready");
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    let request = app.requests().remove(0);
+    app.answered(
+        &request,
+        502,
+        r#"{"message":"actions-stopwatch が誤りを返しました"}"#.as_bytes(),
+    );
+    assert_eq!(app.status().state, "stale");
+    let harness = harness(app, 1600.0, 960.0);
+    // 最後に読めたのは、起こした時（日本の時刻で 16:00）。帯は前の答えのまま。
+    assert!(
+        harness
+            .query_by_label("読めていない（最後に読めたのは 16:00）")
+            .is_some()
+    );
+    assert!(harness.query_by_label("alpha").is_some());
+    assert!(harness.state().layout().drawn > 0);
+}
+
+#[test]
+fn repo_の一覧は_読めなければ_15_秒後に_読めたら_5_分ごとに読み直す() {
+    let mut app = App::starting("", NOW as f64 * 1000.0, JST);
+    let repos = |app: &mut App| {
+        app.requests()
+            .into_iter()
+            .filter(|r| *r == Request::Repos)
+            .count()
+    };
+    assert_eq!(repos(&mut app), 1);
+    // 読み終えるまでは、2 度出さない。
+    assert_eq!(repos(&mut app), 0);
+    app.answered(&Request::Repos, 0, b"");
+    app.set_now((NOW + 14) as f64 * 1000.0);
+    assert_eq!(repos(&mut app), 0);
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    assert_eq!(repos(&mut app), 1);
+    app.answered(
+        &Request::Repos,
+        200,
+        br#"{"repos":[],"collector":{"state":"running","ok":true,"since":null,"reason":null,"heartbeatAt":null,"resumesAt":null}}"#,
+    );
+    app.set_now((NOW + 15 + 299) as f64 * 1000.0);
+    assert_eq!(repos(&mut app), 0);
+    app.set_now((NOW + 15 + 300) as f64 * 1000.0);
+    assert_eq!(repos(&mut app), 1);
 }

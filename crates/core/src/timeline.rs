@@ -6,7 +6,9 @@
 //!   重ならない一番下の段に置く。段は [`MAX_LANES`] まで。それより上が要る試みは、段に置かない（`None`。画面は「+N」で数える）。
 //! - 目盛り（[`ticks`]・[`marks`]）: 窓の長さと幅から、太い線の間を 1 分〜1 日から選び、細い線をその間に置く。
 //!   刻みは、その地の時刻（UTC から東への秒）でそろえる。
-//! - 長い待ちの札（[`merge_badges`]）: 同じ行で、札の幅より近い札は 1 つにまとめる（数と、いちばん長い待ち）。
+//! - 長い待ちの札（[`merge_badges`]）: 同じ行で、前の札（まとめた札）の右の端より左に始まる札は 1 つにまとめる（数と、
+//!   いちばん長い待ち）。札の幅は、字の数から見積もる（[`estimate_width`]）。
+//! - 長い待ちを順に見る（[`next_long_wait`]）: 前に選んだ物より後に始まった、次の長い待ち（終わりまで行けば初めに戻る）。
 //! - 試みの時刻（[`times`]）と、窓の数（[`summarize`]）: 窓に始まった試みの数・待ちの遅い 1 割（p90。最も近い順位）・
 //!   いちばん長い待ち・落ちた数・長い待ち（[`BADGE_SECONDS`] 以上）の試み。
 use time::OffsetDateTime;
@@ -219,16 +221,16 @@ pub struct Badge {
     pub index: usize,
 }
 
-/// 同じ行の札（位置と待ちの秒）を、左から見て、前の札との間が `width` より狭ければ 1 つにまとめる。
-pub fn merge_badges(items: &[(f32, i64)], width: f32) -> Vec<Badge> {
+/// 同じ行の札（位置と待ちの秒）を、左から見て、前の札（まとめた札）の右の端より左に始まる札を 1 つにまとめる。
+/// `width` は、札（まとめた数と、いちばん長い待ちの秒）の幅（点）。札の右の端は、その札の `x` に幅を足した所。
+pub fn merge_badges(items: &[(f32, i64)], width: impl Fn(usize, i64) -> f32) -> Vec<Badge> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     order.sort_by(|&a, &b| items[a].0.total_cmp(&items[b].0).then(a.cmp(&b)));
     let mut badges: Vec<Badge> = Vec::new();
-    let mut last = f32::NEG_INFINITY;
     for k in order {
         let (x, wait) = items[k];
         match badges.last_mut() {
-            Some(badge) if x - last < width => {
+            Some(badge) if x < badge.x + width(badge.count, badge.longest) => {
                 badge.count += 1;
                 if wait > badge.longest {
                     badge.longest = wait;
@@ -242,9 +244,35 @@ pub fn merge_badges(items: &[(f32, i64)], width: f32) -> Vec<Badge> {
                 index: k,
             }),
         }
-        last = x;
     }
     badges
+}
+
+/// 字 `text` を大きさ `size`（点）で描いた時の幅の見積もり: ASCII の字は大きさの 0.6 倍、ほかの字（日本語など）は 1 倍。
+pub fn estimate_width(text: &str, size: f32) -> f32 {
+    text.chars()
+        .map(|c| if c.is_ascii() { 0.6 } else { 1.0 })
+        .sum::<f32>()
+        * size
+}
+
+/// 長い待ち（[`BADGE_SECONDS`] 以上）の試みを順に見る: `runs` は試みごとの（始まり・id・待ちの秒）。`after`（前に選んだ試みの
+/// 始まりと id）より後に始まった物のうち、いちばん早い物の番号。後に無ければ（`after` が無ければ）、いちばん早い物に戻る。
+/// 始まりが同じ試みは、id の順に並べる。長い待ちが無ければ無い。
+pub fn next_long_wait(
+    runs: &[(i64, i64, Option<i64>)],
+    after: Option<(i64, i64)>,
+) -> Option<usize> {
+    let long = || {
+        runs.iter()
+            .enumerate()
+            .filter(|(_, (_, _, wait))| wait.is_some_and(|w| w >= BADGE_SECONDS))
+            .map(|(k, &(start, id, _))| ((start, id), k))
+    };
+    after
+        .and_then(|after| long().filter(|(key, _)| *key > after).min())
+        .or_else(|| long().min())
+        .map(|(_, k)| k)
 }
 
 /// 位置の並び（小さい順でなくてよい）を、前との間が `gap` より狭い物どうしでまとめる。返すのは、まとまりごとの番号の並び（左から）。
@@ -483,9 +511,10 @@ mod tests {
     }
 
     #[test]
-    fn 札は_幅より近ければ_1_つにまとめ_いちばん長い待ちを持つ() {
-        // 64 点より近い 3 つ（左から 10・60・100。前との間で見る）はまとまり、300 は別。
-        let badges = merge_badges(&[(100.0, 90), (10.0, 158), (300.0, 61), (60.0, 75)], 64.0);
+    fn 札は_前の札の右の端より左に始まれば_1_つにまとめ_いちばん長い待ちを持つ() {
+        // 札の幅を 100 点とすると、左から 10・60・100 は、10 の札の右の端（110）より左に始まるのでまとまり、300 は別。
+        let fixed = |_: usize, _: i64| 100.0;
+        let badges = merge_badges(&[(100.0, 90), (10.0, 158), (300.0, 61), (60.0, 75)], fixed);
         assert_eq!(
             badges,
             vec![
@@ -503,9 +532,66 @@ mod tests {
                 },
             ]
         );
-        // ちょうど幅だけ離れていれば、まとめない。
-        assert_eq!(merge_badges(&[(0.0, 60), (64.0, 60)], 64.0).len(), 2);
-        assert!(merge_badges(&[], 64.0).is_empty());
+        // ちょうど右の端に始まれば、まとめない。
+        assert_eq!(merge_badges(&[(0.0, 60), (100.0, 60)], fixed).len(), 2);
+        assert!(merge_badges(&[], fixed).is_empty());
+    }
+
+    #[test]
+    fn まとめた札は広いので_その右の端より左に始まる札もまとめる() {
+        // 1 つの札は 60 点、まとめた札は 150 点。0 と 50 はまとまり（150 点の札になる）、120 はその右の端（150）より左なので
+        // まとめる（前の札との間だけを見ると 70 点離れていて、まとめた札に重なっていた）。400 は別。
+        let width = |count: usize, _: i64| if count == 1 { 60.0 } else { 150.0 };
+        let badges = merge_badges(&[(0.0, 90), (50.0, 158), (120.0, 70), (400.0, 61)], width);
+        assert_eq!(
+            badges,
+            vec![
+                Badge {
+                    x: 0.0,
+                    count: 3,
+                    longest: 158,
+                    index: 1
+                },
+                Badge {
+                    x: 400.0,
+                    count: 1,
+                    longest: 61,
+                    index: 3
+                },
+            ]
+        );
+        // 1 つだけの札の右の端（60）ちょうどに始まる札は、まとめない。
+        assert_eq!(merge_badges(&[(0.0, 90), (60.0, 90)], width).len(), 2);
+    }
+
+    #[test]
+    fn 字の幅は_ascii_を_0_6_倍_ほかの字を_1_倍で見積もる() {
+        assert_eq!(estimate_width("ab", 10.0), 12.0);
+        assert_eq!(estimate_width("待ち", 10.0), 20.0);
+        // ASCII 5 字（`!`・空白・2・3・8）と、ほかの字 2 字（分・秒）。
+        assert!((estimate_width("! 2分38秒", 11.0) - 55.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn 長い待ちは_前に選んだ物より後に始まった次の物を_終わりまで行けば初めから() {
+        // （始まり・id・待ち）。長い待ちは 100（id 2）・100（id 5）・300・50。短い・分からない待ちは見ない。
+        let runs = [
+            (100, 5, Some(70)),
+            (200, 3, Some(20)),
+            (300, 4, Some(908)),
+            (50, 1, Some(60)),
+            (100, 2, Some(61)),
+            (400, 6, None),
+        ];
+        assert_eq!(next_long_wait(&runs, None), Some(3));
+        assert_eq!(next_long_wait(&runs, Some((50, 1))), Some(4));
+        // 始まりが同じ試みは id の順。
+        assert_eq!(next_long_wait(&runs, Some((100, 2))), Some(0));
+        assert_eq!(next_long_wait(&runs, Some((100, 5))), Some(2));
+        // 後に無ければ初めに戻る。選んだ物が今の行に無くても、その時刻より後から探す。
+        assert_eq!(next_long_wait(&runs, Some((300, 4))), Some(3));
+        assert_eq!(next_long_wait(&runs, Some((250, 99))), Some(2));
+        assert_eq!(next_long_wait(&[(0, 1, Some(10))], None), None);
     }
 
     #[test]

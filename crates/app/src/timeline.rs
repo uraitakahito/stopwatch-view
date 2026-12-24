@@ -13,7 +13,7 @@ use egui::{Align2, Color32, Pos2, Rect, pos2, vec2};
 use stopwatch_view_core::api::RunRow;
 use stopwatch_view_core::timeline::{
     BADGE_SECONDS, CAP_SECONDS, MAX_LANES, Summary, Times, WASH_SECONDS, Window, clusters,
-    duration_text, lanes, local, marks, merge_badges, summarize, ticks, times,
+    duration_text, estimate_width, lanes, local, marks, merge_badges, summarize, ticks, times,
 };
 use stopwatch_view_core::trends::failed;
 
@@ -23,8 +23,10 @@ use crate::theme;
 /// この幅（点）以下は、狭い画面の置き方。
 pub const LAPTOP: f32 = 1300.0;
 
-/// 長い待ちの札の幅（点）。これより近い札は 1 つにまとめる。
-pub const BADGE_WIDTH: f32 = 64.0;
+/// 長い待ちの札の字の大きさ（点）。札の幅は、この大きさで字の幅を見積もり、前後の余白を足した物
+/// （[`badge_width`]。まとめた札の右の端より左に始まる札は、まとめる）。
+const BADGE_SIZE: f32 = 11.0;
+const BADGE_PAD: f32 = 6.0;
 
 /// 太い時の線の間の、いちばん狭い幅（点）。
 const TICK_GAP: f32 = 120.0;
@@ -83,6 +85,8 @@ pub struct Input<'a> {
     /// 読んでいる・読めなかった訳（答えが無い時に出す）。
     pub loading: bool,
     pub failure: Option<&'a str>,
+    /// 前の答えは在るが、読み直せていない時の、最後に読めた時刻（UNIX の秒）。
+    pub stale_since: Option<i64>,
 }
 
 /// 置いた結果。
@@ -217,6 +221,17 @@ pub fn result_text(row: &RunRow) -> &'static str {
     }
 }
 
+/// 読み直せていない時の字（`読めていない（最後に読めたのは 15:42）`。その地の時刻）。
+pub fn stale_text(at: i64, offset: i64) -> String {
+    let time = local(at, offset).map_or_else(String::new, |(_, _, h, m)| format!("{h:02}:{m:02}"));
+    format!("読めていない（最後に読めたのは {time}）")
+}
+
+/// 長い待ちの札の幅（点）: 字の幅の見積もりと、前後の余白。
+pub fn badge_width(count: usize, longest: i64) -> f32 {
+    estimate_width(&badge_text(count, longest), BADGE_SIZE) + BADGE_PAD
+}
+
 /// 長い待ちの札の字（`! 2分38秒`・`! ×3 ・ いちばん長い 2分38秒`）。
 pub fn badge_text(count: usize, longest: i64) -> String {
     if count == 1 {
@@ -288,6 +303,15 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         13.0,
         theme::MUTE,
     ));
+    if let Some(at_seconds) = input.stale_since {
+        out.texts.push(text(
+            at(420.0, 58.0),
+            Align2::LEFT_CENTER,
+            stale_text(at_seconds, input.offset),
+            11.0,
+            theme::AMBER,
+        ));
+    }
     let mut cx = w - 28.0;
     for chip in ["結果: すべて", "workflow: すべて", "repo: すべて"] {
         let cw = chip.chars().count() as f32 * 13.0 + 28.0;
@@ -664,8 +688,8 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
                 theme::FG,
             ));
         }
-        // 1 分以上の待ちは「!」と長さの札（近い札は 1 つにまとめる）。
-        for badge in merge_badges(&badges, BADGE_WIDTH) {
+        // 1 分以上の待ちは「!」と長さの札（まとめた札の右の端より左に始まる札は、1 つにまとめる）。
+        for badge in merge_badges(&badges, badge_width) {
             let x = badge.x.clamp(lx, right - 40.0);
             out.texts.push(Text {
                 back: Some(BADGE_BACK),
@@ -673,7 +697,7 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
                     pos2(x, badge_y[badge.index] - 1.0),
                     Align2::LEFT_BOTTOM,
                     badge_text(badge.count, badge.longest),
-                    11.0,
+                    BADGE_SIZE,
                     theme::AMBER,
                 )
             });

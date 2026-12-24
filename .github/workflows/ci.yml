@@ -174,7 +174,7 @@ jobs:
       - name: Chromium と、それが要る library を入れる
         working-directory: e2e
         run: pnpm exec playwright install --with-deps --only-shell chromium
-      - name: 画面の試験（開く・console と CSP・canvas・/healthz・run を選ぶと URL の # に書く）
+      - name: 画面の試験（開く・console と CSP・canvas・/healthz・run を選ぶと URL の # に書く・読み直せない時）
         working-directory: e2e
         run: STOPWATCH_VIEW_E2E_SERVER=../target/debug/stopwatch-view-server pnpm test
       - if: failure()

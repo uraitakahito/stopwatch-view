@@ -29,8 +29,8 @@ use std::collections::{BTreeSet, HashMap};
 use egui::{Rect, RichText};
 use stopwatch_view_core::api::{ReposAnswer, RunRow, TimelinesAnswer};
 use stopwatch_view_core::timeline::{
-    DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, duration_text, parse_rfc3339,
-    rfc3339, times,
+    DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, duration_text, next_long_wait,
+    parse_rfc3339, rfc3339, times,
 };
 
 pub use scene::Scene;
@@ -39,8 +39,9 @@ use timeline::{Input, Layout, Text, layout, result_text};
 /// 開いている間、`/api/timelines` を読み直す間（ミリ秒）。隠れた tab では読まない（ブラウザが描くのを止める）。
 pub const POLL_MS: f64 = 15_000.0;
 
-/// 8 日の帯を読み直す間（ミリ秒）。
+/// 8 日の帯と、repo の一覧（測る repo は増え減りする）を読み直す間（ミリ秒）。
 pub const OVERVIEW_MS: f64 = 300_000.0;
+pub const REPOS_MS: f64 = 300_000.0;
 
 /// 新しい run が出てくる長さ（ミリ秒）。
 pub const APPEAR_MS: f64 = 400.0;
@@ -88,7 +89,7 @@ impl Request {
 /// 画面の今の状態（ブラウザでは `document.body` の `data-` の欄に書く。ブラウザの試験が読む）。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Status {
-    /// `loading`・`ready`・`error`。
+    /// `loading`・`ready`・`stale`（前の答えを出しているが、読み直せていない）・`error`。
     pub state: &'static str,
     /// 帯の板に描いた run の数。
     pub drawn: usize,
@@ -123,6 +124,11 @@ pub struct App {
     born: HashMap<(i64, u32), f64>,
     /// これまでの答えの、いちばん新しい始まり（これより後に始まった run を、新しいと見る）。
     newest: Option<i64>,
+    /// 読んでいる窓の問いを、今に付いて動く窓のまま出し、前の答えからも窓を動かしていないか（その答えの新しい run だけを
+    /// 出てくるように描く。窓を動かした後の初めの答えは、`newest` を進めるだけ）。
+    asking_live: bool,
+    /// 窓の答えを、今に付いて動く窓で、窓を動かさずに読んだか。
+    loaded_live: bool,
     failure: Option<String>,
     /// 読んでいる窓・読み終えた窓と、その時刻（ミリ秒）・次に読んでよい時刻（読めなかった時に待つ）。
     asking: Option<Window>,
@@ -131,11 +137,14 @@ pub struct App {
     retry_at: f64,
     overview_asking: bool,
     overview_at: Option<f64>,
-    repos_asked: bool,
+    /// repo の一覧を読んでいるか・最後に読めた時刻・次に読んでよい時刻（読めなかった時に待つ）。
+    repos_asking: bool,
+    repos_at: Option<f64>,
+    repos_retry_at: f64,
     /// 窓を掴んで動かしている（その間は読まない）。
     dragging: bool,
-    /// 長い待ちの数の板を押した回数（順に窓を寄せる）。
-    long_cursor: usize,
+    /// 長い待ちの数の板で、前に選んだ run の始まりと id（次は、それより後に始まった長い待ち）。
+    long_after: Option<(i64, i64)>,
     /// 最後に描いた枚。
     layout: Layout,
 }
@@ -194,6 +203,8 @@ impl App {
             overview: None,
             born: HashMap::new(),
             newest: None,
+            asking_live: false,
+            loaded_live: false,
             failure: None,
             asking: None,
             loaded: None,
@@ -201,9 +212,11 @@ impl App {
             retry_at: 0.0,
             overview_asking: false,
             overview_at: None,
-            repos_asked: false,
+            repos_asking: false,
+            repos_at: None,
+            repos_retry_at: 0.0,
             dragging: false,
-            long_cursor: 0,
+            long_after: None,
             layout: Layout::default(),
         }
     }
@@ -244,8 +257,11 @@ impl App {
             self.window = Window::latest(now, self.window.seconds());
         }
         let mut out = Vec::new();
-        if !self.repos_asked {
-            self.repos_asked = true;
+        if !self.repos_asking
+            && self.now_ms >= self.repos_retry_at
+            && self.repos_at.is_none_or(|at| self.now_ms - at >= REPOS_MS)
+        {
+            self.repos_asking = true;
             out.push(Request::Repos);
         }
         let want = self.window.request();
@@ -257,6 +273,7 @@ impl App {
             && (!covered || stale)
         {
             self.asking = Some(want);
+            self.asking_live = self.live && (self.loaded_live || self.answer.is_none());
             out.push(Request::Timelines {
                 window: want,
                 repo: self.repo.clone(),
@@ -279,8 +296,14 @@ impl App {
     pub fn answered(&mut self, request: &Request, status: u16, body: &[u8]) {
         match request {
             Request::Repos => {
-                if let Ok(answer) = read::<ReposAnswer>(status, body) {
-                    self.listed = answer.repos.into_iter().map(|r| r.name).collect();
+                self.repos_asking = false;
+                match read::<ReposAnswer>(status, body) {
+                    Ok(answer) => {
+                        self.listed = answer.repos.into_iter().map(|r| r.name).collect();
+                        self.repos_at = Some(self.now_ms);
+                    }
+                    // 読めなければ、15 秒後に読み直す（それまでは、答えに在る repo だけを行に出す）。
+                    Err(_) => self.repos_retry_at = self.now_ms + POLL_MS,
                 }
             }
             Request::Timelines { window, .. } => {
@@ -291,7 +314,10 @@ impl App {
                         self.loaded_at = self.now_ms;
                         self.retry_at = 0.0;
                         self.failure = None;
-                        self.take(answer);
+                        // 窓を動かした後に読んだ答えは、新しい run を出てくるように描かない。
+                        let live = self.asking_live && self.live;
+                        self.take(answer, live);
+                        self.loaded_live = self.live;
                     }
                     Err(why) => {
                         self.retry_at = self.now_ms + POLL_MS;
@@ -315,14 +341,15 @@ impl App {
         }
     }
 
-    /// 窓の答えを置く。前の答えより後に始まった run は、新しい run として出す。
-    fn take(&mut self, answer: TimelinesAnswer) {
+    /// 窓の答えを置く。`live`（今に付いて動く窓の読み直し）なら、前の答えより後に始まった run を、新しい run として出す。
+    fn take(&mut self, answer: TimelinesAnswer, live: bool) {
         let latest = answer
             .runs
             .iter()
             .map(|r| r.queued_at.unix_timestamp())
             .max();
         if let Some(newest) = self.newest
+            && live
             && !self.reduced_motion
         {
             for row in &answer.runs {
@@ -335,6 +362,11 @@ impl App {
         }
         self.newest = self.newest.max(latest);
         self.answer = Some(answer);
+    }
+
+    /// 出てきている途中の run の数。
+    pub fn appearing(&self) -> usize {
+        self.born.len()
     }
 
     /// 新しい run が出てきている途中か（その間だけ、描き直しを求める）。
@@ -377,6 +409,11 @@ impl App {
             truncated: self.answer.as_ref().is_some_and(|a| a.truncated),
             loading: self.answer.is_none(),
             failure: self.failure.as_deref().filter(|_| self.answer.is_none()),
+            stale_since: self
+                .failure
+                .as_ref()
+                .filter(|_| self.answer.is_some())
+                .map(|_| (self.loaded_at / 1000.0).floor() as i64),
         };
         layout(&input, screen)
     }
@@ -390,6 +427,7 @@ impl App {
             next
         };
         self.live = false;
+        self.loaded_live = false;
     }
 
     /// 画面を描く。地は塗らない（光の段が、egui の下に描く）。
@@ -449,7 +487,8 @@ impl App {
             let t = range.from + (range.seconds() as f32 * at.clamp(0.0, 1.0)) as i64;
             self.move_window(self.window.centered(t));
         }
-        // 長い待ちの数の板: 押すたびに、次の長い待ちへ窓を寄せ、その run を選ぶ。
+        // 長い待ちの数の板: 押すたびに、読んである run の中の、前に選んだ物より後に始まった次の長い待ち（終わりまで行けば
+        // 初めに戻る）へ窓を寄せ、その run を選ぶ（窓の内の一覧は窓を動かすと替わるので、番号でなく始まりで覚える）。
         let card = ui
             .interact(
                 placed.long_card,
@@ -457,14 +496,22 @@ impl App {
                 egui::Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        if card.clicked() && !placed.summary.long_waits.is_empty() {
-            let n = placed.summary.long_waits.len();
-            let k = placed.summary.long_waits[self.long_cursor % n];
-            self.long_cursor = (self.long_cursor + 1) % n;
-            let row = &self.rows()[k];
-            let (id, start) = (row.id, row.queued_at.unix_timestamp());
-            self.move_window(self.window.centered(start));
-            self.selected = Some(id);
+        if card.clicked() {
+            let now = self.now();
+            let runs: Vec<(i64, i64, Option<i64>)> = self
+                .rows()
+                .iter()
+                .map(|row| {
+                    let t = times(row, now);
+                    (t.start, row.id, t.wait)
+                })
+                .collect();
+            if let Some(k) = next_long_wait(&runs, self.long_after) {
+                let (start, id, _) = runs[k];
+                self.long_after = Some((start, id));
+                self.move_window(self.window.centered(start));
+                self.selected = Some(id);
+            }
         }
         ui.interact(
             placed.next_tab,
@@ -528,7 +575,8 @@ impl App {
     /// 今の状態。
     pub fn status(&self) -> Status {
         let state = match (&self.answer, &self.failure) {
-            (Some(_), _) => "ready",
+            (Some(_), None) => "ready",
+            (Some(_), Some(_)) => "stale",
             (None, Some(_)) => "error",
             (None, None) => "loading",
         };

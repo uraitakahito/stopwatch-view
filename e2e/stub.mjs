@@ -5,6 +5,8 @@
 // 答えるのは GET の /healthz・/api/repos・/api/collector・/api/run-timelines（from・to・repo・maxResults・nextToken）・
 // /api/runs/{runId} だけ。run-timelines は、期間に少しでも重なる行を、始まりの順に、maxResults ずつ頁の印 p<次の番号> で返す。
 // 走っている行の seenAt は、問われた時の今。
+// 試験の操り: POST /__control/down で、/healthz のほかの問いに 500 を返すようにし、POST /__control/up で戻す（読み直せない時の
+// 画面を見る。tests/stale.spec.ts）。
 import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 
@@ -48,9 +50,17 @@ function send(response, status, body, headers = {}) {
 }
 const error = (response, status, kind, message) => send(response, status, { message }, { 'x-amzn-errortype': kind });
 
+/** 落ちている振りをしているか（/__control/down・/__control/up）。 */
+let down = false;
+
 const server = createServer((request, response) => {
   const url = new URL(request.url ?? '/', 'http://127.0.0.1');
+  if (request.method === 'POST' && (url.pathname === '/__control/down' || url.pathname === '/__control/up')) {
+    down = url.pathname === '/__control/down';
+    return send(response, 200, { down });
+  }
   if (request.method !== 'GET') return error(response, 405, 'MethodNotAllowed', 'GET だけ');
+  if (down && url.pathname !== '/healthz') return error(response, 500, 'InternalError', '落ちている振り');
   if (url.pathname === '/healthz') return send(response, 200, { status: 'ok', version: '0.0.0', now: at(now()) });
   if (url.pathname === '/api/repos') {
     // actions-stopwatch と同じく、名の順に。
