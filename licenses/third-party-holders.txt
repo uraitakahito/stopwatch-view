@@ -3,3 +3,5 @@ authors in their Cargo.toml. Their license text in *.third-party.txt is the
 generic SPDX text, so the copyright line taken from the upstream repository is
 kept here.
 
+base64-simd: Copyright (c) 2021 Nugine (https://github.com/Nugine/simd/blob/main/LICENSE)
+vsimd: Copyright (c) 2021 Nugine (https://github.com/Nugine/simd/blob/main/LICENSE)

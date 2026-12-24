@@ -3,7 +3,7 @@
 *
 !.cargo
 !Cargo.toml
-# workspace の member（crates/server・crates/core・crates/app）。
+# workspace の member（crates/server・crates/core・crates/app・定義から作った crates/actions-stopwatch-client）。
 !crates
 !Cargo.lock
 !clippy.toml

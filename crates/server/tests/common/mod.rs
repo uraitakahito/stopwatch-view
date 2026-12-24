@@ -2,6 +2,8 @@
 // 試験ごとに使う物が違う。
 #![allow(dead_code)]
 
+pub mod stopwatch;
+
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;

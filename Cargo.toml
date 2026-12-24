@@ -1,10 +1,15 @@
 # GitHub Actions の run と job を、時間の帯と速さの移りで見せる画面と、それを配るサーバー（stopwatch-view-server）。
 # server は crates/server、画面（egui。WebAssembly にして server が配る）は crates/app、
 # 答えの形と純な計算（server と画面の両方が使う）は crates/core。
-# データは、actions-stopwatch の API（読むだけ）から読む。
+# データは、actions-stopwatch の API（読むだけ）から読む。呼ぶのは、その定義（Smithy。model/ に release の tag から写して置く）から
+# 作った呼ぶ側の crate（crates/actions-stopwatch-client/）。
 [workspace]
-members = ["crates/server", "crates/core", "crates/app"]
+members = ["crates/server", "crates/core", "crates/app", "crates/actions-stopwatch-client"]
 resolver = "3"
+# 生成した crate は手で直さないので、既定の cargo の命令（clippy・test）からは外す。
+# その中の、定義の例から作った試験（protocol の試験）は、CI が `cargo test --locked -p actions_stopwatch_client` で流す。
+# fmt は生成器が整えた物を、CI の `cargo fmt --all --check` が見る（ci/gen.sh は rust-toolchain.toml の rustfmt で整える）。
+default-members = ["crates/server", "crates/core", "crates/app"]
 
 [workspace.package]
 # 版はここだけに書く。初めの release（0.1.0）までは 0.0.0。

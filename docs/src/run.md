@@ -9,7 +9,7 @@
 | 名 | 中身 | 既定 |
 |---|---|---|
 | `STOPWATCH_VIEW_LISTEN` | 待ち受ける所。port を `0` にすると、空いた port を OS が選び、起きた時の記録の行に出る | `127.0.0.1:8820` |
-| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の聞く先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。今は起きた時の記録の行に出すだけで、まだ聞かない | `http://127.0.0.1:8809` |
+| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の聞く先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[画面が読む API](api.md)）が問われた時に聞く（起きる時には聞かない） | `http://127.0.0.1:8809` |
 
 ## 手元で試す
 
