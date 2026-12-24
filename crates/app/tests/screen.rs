@@ -1791,3 +1791,31 @@ fn 動きを減らす設定では_出てくる途中の_run_も出し切り_egui
     harness.run();
     assert!(harness.ctx.global_style().animation_time > 0.0);
 }
+
+#[test]
+fn 移りの_hash_に戻っても_帯の動かした窓はそのまま() {
+    let mut harness = harness(loaded_all(""), 1600.0, 960.0);
+    // 長い待ちの板を押して窓を動かす。
+    let card = harness.state().layout().long_card.center();
+    click(&mut harness, card);
+    let moved = harness.state().window();
+    assert_ne!(moved.to, NOW);
+    let selected = harness.state().selected();
+    // 移りへ（履歴を増やす）、言葉を替える（履歴を増やす）、戻る（前の移りの `#`）。
+    let tab = harness.state().layout().bar.tabs[1];
+    click(&mut harness, tab.center());
+    let trends_hash = harness.state().hash();
+    assert_eq!(trends_hash, "#view=trends");
+    let toggle = trends_layout(&harness).bar.lang;
+    click(&mut harness, toggle.center());
+    assert_eq!(harness.state().hash(), "#view=trends&lang=en");
+    harness.state_mut().apply_hash(&trends_hash);
+    harness.run();
+    assert_eq!(harness.state().lang(), Lang::Ja);
+    // 帯へ替えると、動かした窓と選んだ run のまま。
+    let tab = trends_layout(&harness).bar.tabs[0];
+    click(&mut harness, tab.center());
+    assert_eq!(harness.state().view(), View::Timeline);
+    assert_eq!(harness.state().window(), moved);
+    assert_eq!(harness.state().selected(), selected);
+}

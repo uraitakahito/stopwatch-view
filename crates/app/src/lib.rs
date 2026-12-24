@@ -401,24 +401,28 @@ impl App {
             workflow: p.workflow,
             result: p.result,
         });
-        match p.window {
-            // 長さを 1 分〜8 日に収める（終わりは動かさない）。
-            Some((from, to)) => {
-                let window = Window { from, to }.zoom(1.0, 1.0);
-                if self.live || window != self.window {
-                    self.window = window;
-                    self.live = false;
+        // 移りの画面の `#` は、窓と `run` を書かない（[`hash::format`]）。だから、移りの `#` に合わせる時は、帯の窓と選んだ run
+        // をそのままにする（移りの履歴の間を戻る・進むで、動かした窓を今に戻さない）。
+        if p.view == View::Timeline {
+            match p.window {
+                // 長さを 1 分〜8 日に収める（終わりは動かさない）。
+                Some((from, to)) => {
+                    let window = Window { from, to }.zoom(1.0, 1.0);
+                    if self.live || window != self.window {
+                        self.window = window;
+                        self.live = false;
+                        self.loaded_live = false;
+                    }
+                }
+                None if !self.live => {
+                    self.window = Window::latest(self.now(), DEFAULT_WINDOW_SECONDS);
+                    self.live = true;
                     self.loaded_live = false;
                 }
+                None => {}
             }
-            None if !self.live => {
-                self.window = Window::latest(self.now(), DEFAULT_WINDOW_SECONDS);
-                self.live = true;
-                self.loaded_live = false;
-            }
-            None => {}
+            self.select(p.run);
         }
-        self.select(p.run);
         self.chosen_lang = p.lang;
         self.menu = None;
     }

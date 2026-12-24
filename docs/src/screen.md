@@ -88,13 +88,13 @@
 
 ## URL の #
 
-今の条件を URL の `#` に書きます（例 `#view=timeline&repo=example/alpha&workflow=.github/workflows/build.yml&result=failure&from=2026-12-17T00:00:00Z&to=2026-12-17T06:00:00Z&run=42&lang=en`）。開いた時と、`#` が替わった時（戻る・進む・手で書き替えた。`hashchange`）に、みなを読みます。読めない値（形の違う名・知らない値・読めない時刻・`from` が `to` より後）は、無い物と見ます。
+今の条件を URL の `#` に書きます（例 `#view=timeline&repo=example/alpha&workflow=.github/workflows/build.yml&result=failure&from=2026-12-17T00:00:00Z&to=2026-12-17T06:00:00Z&run=42&lang=en`）。開いた時と、`#` が替わった時（戻る・進む・手で書き替えた。`hashchange`）に、みなを読みます。値は、英数字と `-`・`.`・`_`・`~`・`/`・`:` のほかを UTF-8 の byte ごとに `%XX` にして書き、読む時に戻します（空白・`&`・`+`・日本語の在る workflow の path も、書いて読むと同じ。`+` は空白にしません）。読めない値（戻せない `%`・形の違う名・知らない値・読めない時刻・`from` が `to` より後）は、無い物と見ます。移りの画面の `#` は窓と `run` を持たないので、移りの `#` に合わせる時（戻る・進む）は、帯の窓と選んだ run をそのままにします。
 
 | 引数 | 値 | 書く時 |
 |---|---|---|
 | `view` | `timeline`・`trends`（ほかは `timeline`） | いつも |
 | `repo` | `<owner>/<name>`（英数字と `.`・`_`・`-`） | repo を絞っている時（2 つの見方で同じ絞り） |
-| `workflow` | workflow の file の path（英数字と `.`・`_`・`-`・`/`） | workflow を絞っている時 |
+| `workflow` | workflow の file の path（空でなく、制御の字を持たない物） | workflow を絞っている時 |
 | `result` | `success`・`failure`・`cancelled`・`running` | 結果を絞っている時（移りの画面でも、絞りとして残します） |
 | `from`・`to` | 窓の初めと終わり（RFC 3339 の UTC。`Z`） | 帯の画面で、窓を動かした時（今に付いて動く窓では書かず、無ければ今に終わる 6 時間）。読んだ窓は 1 分〜8 日に収めます |
 | `run` | run の id | 帯の画面で、run の板を開いている時 |

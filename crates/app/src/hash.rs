@@ -2,6 +2,8 @@
 //!
 //! - [`parse`] は読む。読めない値（形の違う repo・workflow、知らない結果・言葉、読めない時刻、`from` が `to` より後）は、無い物と見る。
 //! - [`format`] は書く。移りの画面では、窓（`from`・`to`）と `run` を書かない。窓が無ければ（今に付いて動く窓）、`from`・`to` を書かない。
+//! - 値は、英数字と `-`・`.`・`_`・`~`・`/`・`:` のほかを、UTF-8 の byte ごとに `%XX` にして書き（[`encode`]）、読む時に戻す
+//!   （[`decode`]。戻せない値は無い物と見る）。だから workflow の path に空白・`&`・`+`・日本語などが在っても、書いて読むと同じ。
 //! - [`pushes`] は、書き替える時に、戻るの履歴を増やすか（見方・絞り・run・言葉が替わった時。窓だけが替わった時は増やさない）。
 use stopwatch_view_core::timeline::{parse_rfc3339, rfc3339};
 
@@ -33,7 +35,38 @@ pub fn repo_name(text: &str) -> bool {
     text.split_once('/').is_some_and(|(o, n)| ok(o) && ok(n))
 }
 
-/// `hash`（`#` は在っても無くてもよい）を読む。
+/// 値を `#` に書ける字にする（英数字と `-`・`.`・`_`・`~`・`/`・`:` のほかは、UTF-8 の byte ごとに `%XX`）。
+pub fn encode(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~' | b'/' | b':') {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// [`encode`] した値を戻す（`+` は `+` のまま）。`%` の後が 16 進の 2 字でない・UTF-8 でない値は無い。
+pub fn decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut k = 0;
+    while k < bytes.len() {
+        if bytes[k] == b'%' {
+            let hex = std::str::from_utf8(bytes.get(k + 1..k + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            k += 3;
+        } else {
+            out.push(bytes[k]);
+            k += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// `hash`（`#` は在っても無くてもよい）を読む。値は戻してから確かめる。
 pub fn parse(hash: &str) -> Params {
     let mut p = Params::default();
     let (mut from, mut to) = (None, None);
@@ -42,6 +75,10 @@ pub fn parse(hash: &str) -> Params {
         .split('&')
         .filter_map(|p| p.split_once('='))
     {
+        let Some(value) = decode(value) else {
+            continue;
+        };
+        let value = value.as_str();
         match key {
             "view" if value == "trends" => p.view = View::Trends,
             "repo" if repo_name(value) => p.repo = Some(value.to_owned()),
@@ -68,7 +105,7 @@ pub fn format(p: &Params) -> String {
         hash.push('&');
         hash.push_str(key);
         hash.push('=');
-        hash.push_str(value);
+        hash.push_str(&encode(value));
     };
     if let Some(repo) = &p.repo {
         put("repo", repo);
@@ -144,6 +181,37 @@ mod tests {
     }
 
     #[test]
+    fn workflow_の_path_は字を_xx_にして書き_読むと同じ() {
+        for (path, written) in [
+            ("ci build.yml", "ci%20build.yml"),
+            ("a&b.yml", "a%26b.yml"),
+            ("日本.yml", "%E6%97%A5%E6%9C%AC.yml"),
+            ("+x.yml", "%2Bx.yml"),
+            ("a=b%.yml", "a%3Db%25.yml"),
+        ] {
+            let p = Params {
+                workflow: Some(format!(".github/workflows/{path}")),
+                ..Params::default()
+            };
+            let hash = format(&p);
+            assert_eq!(
+                hash,
+                format!("#view=timeline&workflow=.github/workflows/{written}")
+            );
+            assert_eq!(parse(&hash), p, "{path}");
+        }
+        // ブラウザが日本語を %XX にしない時（手で書いた `#`）も読む。`+` は空白にしない。
+        assert_eq!(
+            parse("#workflow=日本 a+b.yml").workflow.as_deref(),
+            Some("日本 a+b.yml")
+        );
+        // 戻せない値と、制御の字は読まない。
+        for bad in ["%", "%4", "%zz", "%FF", "%0A", ""] {
+            assert_eq!(parse(&format!("#workflow={bad}")).workflow, None, "{bad}");
+        }
+    }
+
+    #[test]
     fn 移りの画面では窓と_run_を書かない() {
         let p = Params {
             view: View::Trends,
@@ -161,7 +229,7 @@ mod tests {
     #[test]
     fn 読めない値は無い物と見る() {
         let p = parse(
-            "#view=list&repo=a b&workflow=<x>&result=skipped&from=きのう&to=2026-12-17T00:00:00Z\
+            "#view=list&repo=a b&workflow=%E3&result=skipped&from=きのう&to=2026-12-17T00:00:00Z\
              &run=x&lang=fr&other=1",
         );
         assert_eq!(p, Params::default());

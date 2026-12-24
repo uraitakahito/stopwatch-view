@@ -98,12 +98,9 @@ impl Filters {
     }
 }
 
-/// workflow の file の path の形（英数字と `.`・`_`・`-`・`/`。空でない）。
+/// workflow の file の path として読んでよいか（空でなく、制御の字を持たない。URL の `#` には `%XX` にして書く）。
 pub fn workflow_name(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'/'))
+    !text.is_empty() && !text.chars().any(char::is_control)
 }
 
 /// 一覧に出す、短い workflow の名（file の名）。
@@ -144,9 +141,10 @@ mod tests {
     fn workflow_の名の形と数() {
         assert!(workflow_name(".github/workflows/build.yml"));
         assert!(workflow_name("dynamic/pages/pages-build-deployment"));
+        assert!(workflow_name("ci build.yml"));
+        assert!(workflow_name("日本.yml"));
         assert!(!workflow_name(""));
-        assert!(!workflow_name("a b"));
-        assert!(!workflow_name("<x>"));
+        assert!(!workflow_name("a\nb"));
         assert_eq!(short(".github/workflows/build.yml"), "build.yml");
         let c = counts(["b", "a", "b"]);
         assert_eq!(c.into_iter().collect::<Vec<_>>(), vec![("a", 1), ("b", 2)]);
