@@ -7,6 +7,7 @@
 //! - 帯の板: repo ごとに 1 行。左に名と本数、右に段を重ねた帯。上と下に時刻の字、板の上・帯の下に時の線。
 //! - 下の 8 日の帯: 1 時間ごとの run の数と、今の窓の囲み（掴んで窓を動かす）。
 //! - 幅が [`LAPTOP`] 点以下なら、数の板を低くし、名の列を狭める。
+//! - run の板を横に置く時は、数の板・帯の板・8 日の帯を、右に空ける幅（[`Input::reserve`]）だけ狭める。
 use std::collections::HashMap;
 
 use egui::{Align2, Color32, Pos2, Rect, pos2, vec2};
@@ -87,6 +88,8 @@ pub struct Input<'a> {
     pub failure: Option<&'a str>,
     /// 前の答えは在るが、読み直せていない時の、最後に読めた時刻（UNIX の秒）。
     pub stale_since: Option<i64>,
+    /// 右に空ける幅（点。run の板を横に置く時）。上の段は空けない。
+    pub reserve: f32,
 }
 
 /// 置いた結果。
@@ -150,12 +153,18 @@ impl Layout {
 }
 
 /// 色（gamma の値）の、取り消しの灰色。
-const GREY: [f32; 3] = [0.55, 0.6, 0.68];
+pub(crate) const GREY: [f32; 3] = [0.55, 0.6, 0.68];
 
 /// 札の後ろの色。
 const BADGE_BACK: Color32 = Color32::from_rgba_premultiplied(8, 11, 18, 210);
 
-fn text(pos: Pos2, align: Align2, text: impl Into<String>, size: f32, color: Color32) -> Text {
+pub(crate) fn text(
+    pos: Pos2,
+    align: Align2,
+    text: impl Into<String>,
+    size: f32,
+    color: Color32,
+) -> Text {
     Text {
         pos,
         align,
@@ -185,7 +194,7 @@ pub fn span_text(seconds: i64) -> String {
 }
 
 /// その地の時刻の `MM-DD HH:MM`。
-fn stamp(seconds: i64, offset: i64) -> String {
+pub(crate) fn stamp(seconds: i64, offset: i64) -> String {
     local(seconds, offset).map_or_else(String::new, |(mo, d, h, mi)| {
         format!("{mo:02}-{d:02} {h:02}:{mi:02}")
     })
@@ -329,7 +338,7 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     }
 
     // ---- 4 つの数の板 ----
-    let main_w = w - 48.0;
+    let main_w = w - 48.0 - input.reserve;
     let card_h = if laptop { 64.0 } else { 74.0 };
     let value_size = if laptop { 22.0 } else { 26.0 };
     let s = &out.summary;

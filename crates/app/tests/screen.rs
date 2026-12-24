@@ -9,10 +9,13 @@ use std::collections::HashMap;
 use egui::{Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable as _;
+use stopwatch_view_app::run::Target;
 use stopwatch_view_app::scene::Kind;
 use stopwatch_view_app::timeline::{Input, badge_width, layout};
 use stopwatch_view_app::{App, Request};
-use stopwatch_view_core::api::{RunRow, Span, TimelinesAnswer};
+use stopwatch_view_core::api::{
+    AttemptDetail, JobRow, RunAnswer, RunRow, Span, StepRow, TimelinesAnswer,
+};
 use stopwatch_view_core::timeline::Window;
 use time::OffsetDateTime;
 
@@ -308,6 +311,7 @@ fn 帯の形の決まり() {
         loading: false,
         failure: None,
         stale_since: None,
+        reserve: 0.0,
     };
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let placed = layout(&input, screen);
@@ -410,7 +414,9 @@ fn 長い待ちの板を押すと_順に窓を寄せる() {
         "#view=timeline&from=2026-12-17T01:36:00Z&to=2026-12-17T07:36:00Z&run=200"
     );
     // 次からは、前に選んだ run より後に始まった長い待ち（窓を動かして窓の内の一覧が替わっても、飛ばさず、繰り返さない）。
+    // run を選ぶと板が開き、数の板は狭まるので、押す所は毎回読み直す。
     for id in [201, 202, 203, 200, 201] {
+        let card = harness.state().layout().long_card.center();
         click(&mut harness, card);
         assert_eq!(harness.state().selected(), Some(id));
     }
@@ -547,4 +553,480 @@ fn repo_の一覧は_読めなければ_15_秒後に_読めたら_5_分ごとに
     assert_eq!(repos(&mut app), 0);
     app.set_now((NOW + 15 + 300) as f64 * 1000.0);
     assert_eq!(repos(&mut app), 1);
+}
+
+// ---- run の板 ----
+
+/// job 1 つ: `queued`（今からの秒）に待ち始め、`wait` 秒待ち、`run` 秒動いた。step は `steps`（名と秒）を続けて動かす。
+fn job(
+    id: i64,
+    name: &str,
+    queued: i64,
+    wait: i64,
+    run: i64,
+    conclusion: &str,
+    steps: &[(&str, i64)],
+) -> JobRow {
+    let q = NOW + queued;
+    let mut t = q + wait;
+    let steps = steps
+        .iter()
+        .enumerate()
+        .map(|(k, (name, seconds))| {
+            let start = t;
+            t += seconds;
+            StepRow {
+                number: k as u32 + 1,
+                name: (*name).to_owned(),
+                status: "completed".to_owned(),
+                conclusion: Some("success".to_owned()),
+                started_at: Some(at(start)),
+                finished_at: Some(at(t)),
+            }
+        })
+        .collect();
+    JobRow {
+        id,
+        name: name.to_owned(),
+        status: "completed".to_owned(),
+        conclusion: Some(conclusion.to_owned()),
+        carried_over: false,
+        runner: Some("runner-1".to_owned()),
+        queued_at: Some(at(q)),
+        started_at: Some(at(q + wait)),
+        finished_at: Some(at(q + wait + run)),
+        wait_seconds: Some(wait),
+        steps,
+    }
+}
+
+/// 10 個の step（長い順の上から 8 つと、「すべて」を見る）。
+const STEPS: [(&str, i64); 10] = [
+    ("Set up job", 2),
+    ("Run actions/checkout", 3),
+    ("Install toolchain", 40),
+    ("Restore cache", 9),
+    ("Run cargo build", 120),
+    ("Run cargo test", 200),
+    ("Upload report", 4),
+    ("Save cache", 6),
+    ("Post Run actions/checkout", 1),
+    ("Complete job", 1),
+];
+
+/// run 201 の答え: 1 度目は test (ubuntu) が落ち、2 度目は build と lint を引き継いで、test (ubuntu) を流し直して通った。
+fn run_answer() -> RunAnswer {
+    let first = row(201, ALPHA, -2 * 3600 + 30, 158, Some(60), Some("failure"));
+    let mut second = row(201, ALPHA, -3000, 20, Some(400), Some("success"));
+    second.attempt = 2;
+    second.url = format!("{}/attempts/2", second.url);
+    let build = job(11, "build", -2 * 3600 + 30, 158, 50, "success", &STEPS[..3]);
+    let lint = job(12, "lint", -2 * 3600 + 30, 160, 20, "success", &[]);
+    let mut carried = vec![build.clone(), lint.clone()];
+    for j in &mut carried {
+        j.carried_over = true;
+    }
+    RunAnswer {
+        id: 201,
+        attempts: vec![
+            AttemptDetail {
+                run: first,
+                jobs: vec![
+                    lint,
+                    build,
+                    job(
+                        13,
+                        "test (ubuntu)",
+                        -2 * 3600 + 30,
+                        158,
+                        60,
+                        "failure",
+                        &STEPS[..4],
+                    ),
+                ],
+            },
+            AttemptDetail {
+                run: second,
+                jobs: [
+                    carried,
+                    vec![
+                        job(14, "test (ubuntu)", -3000, 20, 395, "success", &STEPS),
+                        job(15, "docs", -3000, 25, 90, "success", &STEPS[..2]),
+                    ],
+                ]
+                .concat(),
+            },
+        ],
+    }
+}
+
+/// `#…&run=201` で起こし、窓と run に答えた画面。
+fn opened(width: f32, height: f32) -> Harness<'static, App> {
+    let mut app = App::starting("#view=timeline&run=201", NOW as f64 * 1000.0, JST);
+    for request in app.requests() {
+        match &request {
+            Request::Timelines { window, .. } => {
+                app.answered(&request, 200, &answer(*window, rows()))
+            }
+            Request::Run { id } => {
+                assert_eq!(request.path(), format!("/api/runs/{id}"));
+                app.answered(&request, 200, &serde_json::to_vec(&run_answer()).unwrap());
+            }
+            _ => {}
+        }
+    }
+    harness(app, width, height)
+}
+
+fn label_count(harness: &Harness<'_, App>, label: &str) -> usize {
+    harness.query_all_by_label(label).count()
+}
+
+#[test]
+fn run_の板は_読む間は字を出し_答えで頭と_job_と_step_と_github_の札を出す() {
+    let mut app = App::starting("#view=timeline&run=201", NOW as f64 * 1000.0, JST);
+    let requests = app.requests();
+    assert!(requests.contains(&Request::Run { id: 201 }));
+    for request in &requests {
+        if let Request::Timelines { window, .. } = request {
+            app.answered(request, 200, &answer(*window, rows()));
+        }
+    }
+    // 読み終えるまで、2 度は読まない。
+    assert!(!app.requests().contains(&Request::Run { id: 201 }));
+    assert_eq!(app.status().panel, "loading");
+    let mut harness = harness(app, 1600.0, 960.0);
+    assert!(harness.query_by_label("読んでいます…").is_some());
+    harness.state_mut().answered(
+        &Request::Run { id: 201 },
+        200,
+        &serde_json::to_vec(&run_answer()).unwrap(),
+    );
+    harness.run();
+    for label in [
+        "example/alpha ・ build.yml #201",
+        "Add feature 201",
+        "main ・ push ・ 12-17 15:10",
+        "成功 ・ 待ち 20秒 ・ 長さ 7分00秒",
+        "1 度目",
+        "2 度目",
+        "job（4）",
+        "build",
+        "lint",
+        "test (ubuntu)",
+        "docs",
+        "GitHub で開く ↗",
+        "github.com/example/alpha/actions/runs/201/attempts/2",
+        // 既定は、いちばん長く動いた job の step を、長い順に。
+        "test (ubuntu) の step（長い順）",
+        "Run cargo test",
+        "3分20秒",
+        "すべて",
+    ] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    // 引き継いだ job は、帯の代わりに「前の試みから」。
+    assert_eq!(label_count(&harness, "前の試みから"), 2);
+    // step は 10 個のうち、長い順の 8 つ（1 秒の 2 つは出さない）。
+    assert_eq!(label_count(&harness, "Complete job"), 0);
+    assert_eq!(label_count(&harness, "Set up job"), 1);
+    let status = harness.state().status();
+    assert_eq!(status.panel, "ready");
+    assert_eq!(status.panel_jobs, 4);
+    assert_eq!(
+        status.panel_url,
+        "https://github.com/example/alpha/actions/runs/201/attempts/2"
+    );
+    // 止まっている（描き直し続けない）。
+    assert!(!harness.state().animating());
+}
+
+#[test]
+fn 広い画面では帯の画面を狭め_狭い画面では重ねて後ろを暗くする() {
+    let wide = opened(1600.0, 960.0);
+    let panel = wide.state().panel().unwrap();
+    assert!(!panel.overlay);
+    assert!(wide.state().layout().panel.max.x < panel.rect.min.x);
+    assert!((panel.rect.width() / 1600.0 - 0.3).abs() < 0.01);
+    // 板は、帯の画面の 11 枚と、run の板・GitHub の札・試みの札 2 つ。
+    assert_eq!(wide.state().scene().panels.len(), 11 + 4);
+
+    let closed = harness(loaded(""), 1280.0, 800.0);
+    let narrow = opened(1280.0, 800.0);
+    let panel = narrow.state().panel().unwrap();
+    assert!(panel.overlay);
+    // 帯の画面の幅はそのまま。板の右の形は捨て、ほかを暗くする（光の強さ 0 の面 3 つ）。
+    assert_eq!(narrow.state().layout().lanes, closed.state().layout().lanes);
+    let dims = narrow
+        .state()
+        .scene()
+        .instances
+        .iter()
+        .filter(|i| i.kind == Kind::Bar as u8 as f32 && i.emit == 0.0)
+        .count();
+    assert_eq!(dims, 3);
+    let edge = panel.rect.min.x;
+    let under = narrow.state().scene().instances.len() - panel.scene.instances.len();
+    assert!(
+        narrow.state().scene().instances[..under]
+            .iter()
+            .filter(|i| i.kind != Kind::Line as u8 as f32)
+            .all(|i| i.rect[0] + i.rect[2] <= edge + 0.01 || i.emit == 0.0)
+    );
+}
+
+#[test]
+fn 選んだ_run_の帯には輪() {
+    let harness = opened(1600.0, 960.0);
+    assert!(
+        harness
+            .state()
+            .scene()
+            .instances
+            .iter()
+            .any(|i| i.kind == Kind::Ring as u8 as f32 && i.alpha == 0.9 && i.rect[3] < 20.0)
+    );
+}
+
+#[test]
+fn 試みと_job_と_すべてを押して替え_github_の札で行き先を出す() {
+    let mut harness = opened(1600.0, 960.0);
+    let target = |h: &Harness<'_, App>, t: Target| {
+        h.state()
+            .panel()
+            .unwrap()
+            .hits
+            .iter()
+            .find(|hit| hit.target == t)
+            .unwrap()
+            .rect
+            .center()
+    };
+    // 「すべて」: step をみな、run の順に。
+    let pos = target(&harness, Target::Steps);
+    click(&mut harness, pos);
+    assert!(
+        harness
+            .query_by_label("test (ubuntu) の step（run の順）")
+            .is_some()
+    );
+    assert_eq!(label_count(&harness, "Complete job"), 1);
+    assert!(harness.query_by_label("長い順").is_some());
+    // job を押すと、その job の step。
+    let pos = target(&harness, Target::Job(15));
+    click(&mut harness, pos);
+    assert!(harness.query_by_label("docs の step（run の順）").is_some());
+    // GitHub の札: 行き先を出す（ブラウザが新しい tab で開く）。
+    let pos = target(&harness, Target::GitHub);
+    click(&mut harness, pos);
+    assert_eq!(
+        harness.state_mut().take_open().as_deref(),
+        Some("https://github.com/example/alpha/actions/runs/201/attempts/2")
+    );
+    assert_eq!(harness.state_mut().take_open(), None);
+    // 1 度目の試み: 落ちた結果には「×」、落ちた job の帯にも「×」。job は、いちばん長い物に戻る。
+    let pos = target(&harness, Target::Attempt(1));
+    click(&mut harness, pos);
+    for label in [
+        "× 失敗 ・ 待ち 2分38秒 ・ 長さ 3分38秒",
+        "job（3）",
+        "github.com/example/alpha/actions/runs/201",
+        "test (ubuntu) の step（run の順）",
+    ] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    assert_eq!(label_count(&harness, "前の試みから"), 0);
+    assert_eq!(harness.state().status().panel_jobs, 3);
+}
+
+#[test]
+fn 閉じる_と_esc_で板を閉じ_url_の_hash_から_run_を外す() {
+    let mut harness = opened(1600.0, 960.0);
+    let close = harness
+        .state()
+        .panel()
+        .unwrap()
+        .hits
+        .iter()
+        .find(|h| h.target == Target::Close)
+        .unwrap()
+        .rect
+        .center();
+    assert_eq!(harness.state().hash(), "#view=timeline&run=201");
+    click(&mut harness, close);
+    assert!(harness.state().panel().is_none());
+    assert_eq!(harness.state().hash(), "#view=timeline");
+    assert_eq!(harness.state().status().panel, "");
+    // 帯の画面は、元の幅に戻る。
+    assert_eq!(harness.state().scene().panels.len(), 11);
+
+    let mut harness = opened(1280.0, 800.0);
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    assert!(harness.state().panel().is_none());
+    assert_eq!(harness.state().selected(), None);
+    assert_eq!(harness.state().hash(), "#view=timeline");
+}
+
+#[test]
+fn 読んだ_run_は控え_読めなかった_run_は開き直すと読み直す() {
+    let mut first = opened(1600.0, 960.0);
+    first.key_press(egui::Key::Escape);
+    first.run();
+    // 押して選び直しても、終わった run は読み直さない。
+    let app = first.state_mut();
+    app.set_now((NOW + 1) as f64 * 1000.0);
+    assert!(!app.requests().contains(&Request::Run { id: 201 }));
+    // 開いていて 15 秒たっても、帯の行と食い違わない終わった run は読み直さない。
+    let first = &mut first;
+    let pos = first
+        .state()
+        .layout()
+        .hits
+        .iter()
+        .find(|h| rows()[h.row].id == 201)
+        .unwrap()
+        .rect
+        .center();
+    click(first, pos);
+    let app = first.state_mut();
+    assert_eq!(app.selected(), Some(201));
+    app.set_now((NOW + 20) as f64 * 1000.0);
+    assert!(!app.requests().contains(&Request::Run { id: 201 }));
+
+    let mut app = App::starting("#run=202", NOW as f64 * 1000.0, JST);
+    let requests = app.requests();
+    assert!(requests.contains(&Request::Run { id: 202 }));
+    for request in &requests {
+        if let Request::Timelines { window, .. } = request {
+            app.answered(request, 200, &answer(*window, rows()));
+        }
+    }
+    app.answered(
+        &Request::Run { id: 202 },
+        404,
+        r#"{"message":"その run は actions-stopwatch にありません"}"#.as_bytes(),
+    );
+    assert_eq!(app.status().panel, "error");
+    // 開いている間は、15 秒後に読み直す。
+    app.set_now((NOW + 14) as f64 * 1000.0);
+    assert!(!app.requests().contains(&Request::Run { id: 202 }));
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    assert!(app.requests().contains(&Request::Run { id: 202 }));
+    app.answered(
+        &Request::Run { id: 202 },
+        404,
+        r#"{"message":"その run は actions-stopwatch にありません"}"#.as_bytes(),
+    );
+    let mut harness = harness(app, 1600.0, 960.0);
+    assert!(
+        harness
+            .query_by_label("読めません: その run は actions-stopwatch にありません")
+            .is_some()
+    );
+    harness.key_press(egui::Key::Escape);
+    harness.run();
+    // 閉じて、もう一度開くと、読み直す。
+    let (probe, _) = harness.state().layout().probe.unwrap();
+    click(&mut harness, probe);
+    let selected = harness.state().selected().unwrap();
+    let app = harness.state_mut();
+    assert!(app.requests().contains(&Request::Run { id: selected }));
+}
+
+#[test]
+fn run_を押すと_ほかに手を動かさなくても_描いた後に_run_を読みに行く() {
+    // ブラウザの入口（web.rs）と同じく、描いた後に求めた物（App::show）を集める。
+    let mut harness = Harness::builder()
+        .with_size(vec2(1600.0, 960.0))
+        .allow_missing_glyphs()
+        .build_ui_state(
+            |ui, state: &mut (App, Vec<Request>)| {
+                let more = state.0.show(ui);
+                state.1.extend(more);
+            },
+            (loaded(""), Vec::new()),
+        );
+    harness.run();
+    harness.state_mut().1.clear();
+    let (probe, id) = harness.state().0.layout().probe.unwrap();
+    harness.event(egui::Event::PointerMoved(probe));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos: probe,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    harness.step();
+    assert_eq!(harness.state().0.selected(), Some(id));
+    assert!(harness.state().1.contains(&Request::Run { id }));
+    let mut answer = run_answer();
+    answer.id = id;
+    harness.state_mut().0.answered(
+        &Request::Run { id },
+        200,
+        &serde_json::to_vec(&answer).unwrap(),
+    );
+    harness.run();
+    assert_eq!(harness.state().0.status().panel_jobs, 4);
+}
+
+#[test]
+fn 重ねた板の上では_ホイールと掴みと重ねた中身を下の帯の画面に渡さない() {
+    let mut harness = opened(1280.0, 800.0);
+    let window = harness.state().window();
+    let panel = harness.state().panel().unwrap().rect;
+    let inside = panel.center();
+    harness.event(egui::Event::PointerMoved(inside));
+    harness.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(30.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert_eq!(harness.state().window(), window);
+    // 板の上で掴んで動かしても、窓は動かない。
+    harness.event(egui::Event::PointerButton {
+        pos: inside,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    for dx in [20.0, 60.0, 120.0] {
+        harness.event(egui::Event::PointerMoved(inside + vec2(-dx, 0.0)));
+        harness.run();
+    }
+    harness.event(egui::Event::PointerButton {
+        pos: inside + vec2(-120.0, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    assert_eq!(harness.state().window(), window);
+    assert_eq!(harness.state().selected(), Some(201));
+    // 板の下に隠れた run に重ねても、その中身（題）を出さない。
+    let rows = rows();
+    let hidden = harness
+        .state()
+        .layout()
+        .hits
+        .iter()
+        .find(|h| {
+            panel.contains(h.rect.center())
+                && harness.state().layout().hit(h.rect.center()) == Some(h.row)
+        })
+        .map(|h| (h.rect.center(), rows[h.row].title.clone().unwrap()))
+        .unwrap();
+    harness.event(egui::Event::PointerMoved(hidden.0));
+    for _ in 0..5 {
+        harness.step();
+    }
+    harness.run();
+    assert!(harness.query_by_label(&hidden.1).is_none(), "{}", hidden.1);
 }

@@ -6,7 +6,9 @@
 //!   読まない（見えるようになったら描き直す）。
 //! - 条件が替わったら、URL の `#` を書き替える（戻るの履歴を増やさない。窓を掴んでいる間は書かない）。
 //! - 画面の今の状態を、`document.body` の `data-` の欄に書く（`data-state`・`data-drawn`・`data-probe`・`data-probe-run`・
-//!   `data-selected`・`data-window`。ブラウザの試験が読む）。
+//!   `data-selected`・`data-window`・`data-panel`・`data-panel-jobs`・`data-panel-url`。ブラウザの試験が読む）。
+//! - run の板の「GitHub で開く」は、新しい tab で開く（`noopener`。開いた tab から、この画面に触らせない）。
+//! - 起こしたら canvas に focus を置く（URL の `#…&run=` で板を開いた時も、Esc で閉じられる。egui は canvas の key だけを聞く）。
 //! - 次に読む時（15 秒）と、新しい run が出てくる間（0.1 秒ごと）だけ描き直しを求める。ほかの間は止まっている。
 //!
 //! URL の `#bench=<数>` で起こすと、画面の代わりに、描く速さを測る作り物の画面（[`Bench`]）を、時の窓を動かし続けて描き、
@@ -52,6 +54,7 @@ impl WebHandle {
         let hash = window.location().hash().unwrap_or_default();
         let bars = bench::bars(&hash);
         let target = canvas.clone();
+        let focused = canvas.clone();
         self.runner
             .start(
                 canvas,
@@ -81,7 +84,11 @@ impl WebHandle {
                     }))
                 }),
             )
-            .await
+            .await?;
+        if let Err(error) = focused.focus() {
+            log::warn!("canvas に focus を置けない: {error:?}");
+        }
+        Ok(())
     }
 }
 
@@ -199,7 +206,16 @@ impl Shell {
                 fetch(request, self.inbox.clone(), ctx.clone());
             }
         }
-        self.app.ui(ui);
+        // 描く間に選び替えた run も、すぐ読む。
+        let more = self.app.show(ui);
+        if visible() {
+            for request in more {
+                fetch(request, self.inbox.clone(), ctx.clone());
+            }
+        }
+        if let Some(url) = self.app.take_open() {
+            open_tab(&url);
+        }
         let hash = self.app.hash();
         if hash != self.written_hash && !self.app.dragging() {
             rewrite(&hash);
@@ -274,6 +290,18 @@ fn fetch(request: Request, inbox: Inbox, ctx: egui::Context) {
     });
 }
 
+/// `url` を新しい tab で開く（`noopener`・`noreferrer`）。
+fn open_tab(url: &str) {
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    if let Err(error) =
+        window.open_with_url_and_target_and_features(url, "_blank", "noopener,noreferrer")
+    {
+        log::warn!("{url} を開けない: {error:?}");
+    }
+}
+
 /// URL の `#` から後ろを `hash` に書き替える。履歴を増やさない（「戻る」は今のまま）。
 fn rewrite(hash: &str) {
     let Some(window) = web_sys::window() else {
@@ -310,6 +338,10 @@ fn write(status: &Status) {
         ("probeRun", status.probe_run.clone()),
         ("selected", status.selected.clone()),
         ("window", status.window.clone()),
+        // `panelJobs`・`panelUrl` は、属性の名では `data-panel-jobs`・`data-panel-url`。
+        ("panel", status.panel.to_owned()),
+        ("panelJobs", status.panel_jobs.to_string()),
+        ("panelUrl", status.panel_url.clone()),
     ] {
         if let Err(error) = data.set(name, &value) {
             log::warn!("data-{name} を書けない: {error:?}");

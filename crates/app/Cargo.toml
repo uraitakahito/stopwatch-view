@@ -1,5 +1,5 @@
 # stopwatch-view の画面（egui）。WebAssembly にして、server（crates/server）が配る。
-# 今あるのは、時間の帯の画面（A。src/timeline.rs）。置き方の決まりの数は芯（crates/core の src/timeline.rs）に在り、ここは
+# 今あるのは、時間の帯の画面（A。src/timeline.rs）と run の板（src/run.rs）。置き方の決まりの数は芯（crates/core の src/timeline.rs・src/run.rs）に在り、ここは
 # 置く所と描く所と、server（同じ源）を読む薄い層（src/web.rs。wasm の時だけ）。速さの移りの画面は、後で足す。
 # native でも build・test できる（試験は egui_kittest で、部品を名で引いて見る）。ブラウザに出すのは wasm の時だけ。
 [package]
@@ -38,7 +38,8 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 # 画面を描く canvas と、URL の `#` の引数（`location.hash` と、書き替える History）・画素の比（`devicePixelRatio`）・
 # 時刻（`performance.now()`）・`document.body` の `data-` の欄・tab が見えているか（`visibilitychange`）・
-# 動きを減らす設定（`matchMedia("(prefers-reduced-motion: reduce)")`）。
+# 動きを減らす設定（`matchMedia("(prefers-reduced-motion: reduce)")`）・run の板の GitHub の画面を新しい tab で開く（`window.open`）・
+# 起こした時に canvas へ置く focus（`HtmlElement.focus`）。
 web-sys = { version = "0.3", features = ["HtmlCanvasElement", "Window", "Location", "Performance", "History", "Document", "HtmlElement", "DomStringMap", "EventTarget", "MediaQueryList", "VisibilityState"] }
 
 [dev-dependencies]
