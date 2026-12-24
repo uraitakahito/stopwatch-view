@@ -1,0 +1,8 @@
+d ./licenses
+f ./licenses/musl-COPYRIGHT
+f ./licenses/rust-std-COPYRIGHT.html
+f ./licenses/stopwatch-view-LICENSE
+f ./licenses/stopwatch-view-server.third-party.txt
+f ./licenses/stopwatch-view-web.third-party.txt
+f ./licenses/third-party-holders.txt
+f ./stopwatch-view-server

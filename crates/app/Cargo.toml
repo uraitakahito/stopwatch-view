@@ -1,0 +1,39 @@
+# stopwatch-view の画面（egui）。WebAssembly にして、server（crates/server）が配る。
+# 今は、暗い地に名と「作りかけ」の字を出すだけ。actions-stopwatch を読む層と、時間の帯・速さの移りの画面は、後で足す。
+# native でも build・test できる（試験は egui_kittest で、部品を名で引いて見る）。ブラウザに出すのは wasm の時だけ。
+[package]
+name = "stopwatch-view-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib は wasm（wasm-bindgen に渡す物）、rlib は native の試験。
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# 画面の部品。default_fonts は、英数字の font（日本語の字は、web ではブラウザが描いて補う。font を埋め込まない）。
+egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+# 画面の名（芯の NAME）。
+stopwatch-view-core = { path = "../core" }
+
+# ブラウザに出す時だけ要る物。native の依存に、窓の crate（winit。Linux では x11 か wayland の feature が要る）を引き込まない。
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+# egui を canvas に描く枠。描くのは wgpu（WebGPU。無ければ WebGL）。accesskit は入れない（画面は canvas 1 枚）。
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
+# 誤りを、ブラウザの console に出す。
+log = "0.4"
+# wasm の入口（JavaScript から呼ぶ `WebHandle`）。
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+# 画面を描く canvas。
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# 画面の部品を、名で引いて見る（絵の比べはしないので、snapshot・wgpu は入れない）。
+egui_kittest = { version = "0.37", default-features = false }
+
+[lints.clippy]
+await_holding_lock = "deny"

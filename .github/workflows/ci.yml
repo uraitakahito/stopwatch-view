@@ -1,0 +1,151 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # 弱点の知らせは commit と関わりなく出るので、週に 1 度も流す（月曜 00:00 UTC）。
+    - cron: "0 0 * * 1"
+permissions:
+  contents: read
+env:
+  # 秘密の走査の道具（job image）。
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
+# action は commit の SHA で固定する（tag は後から中身が替わりうる）。
+jobs:
+  # PR が文書（root の README.md と docs/ の下）だけを変えたかを見る。そうなら、重い job（web・image・advisories）を
+  # 飛ばす。飛ばした job は「skipped」と出て、main を守る ruleset の必須の check は通った扱いになる
+  # （workflow ごと path で絞ると、check が出ないまま待ちになり、merge できない）。
+  # 飛ばさない物: job test（字の見張りを持つ）と、docs.yml の job docs（本を作る）。
+  # 流す物の表は、本の「開発」の「CI が流す job」（docs/src/development.md）。
+  # PR でない時（main への push・週の回）は false を出す。この job が落ちた時は、下の 3 つは飛ばさずに流れる
+  # （出力が true の時だけ飛ばす。`!cancelled()` は、needs の job が落ちても条件を見させるため）。
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.judge.outputs.docs_only }}
+    steps:
+      # PR の merge の commit と、その親（base の先と PR の先）まで取る。
+      - if: github.event_name == 'pull_request'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - id: judge
+        name: 変わった file が文書だけかを判じる（ci/docs-only.sh）
+        run: |
+          set -euo pipefail
+          docs_only=false
+          # merge の commit（親が 2 つ）の時だけ見る。1 つ目の親（base の先）との差が、この PR が変える file。
+          # 名の替えは、消した名と足した名の 2 行にする（--no-renames。code を docs/ へ移した PR を文書だけと見ない）。
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git rev-parse -q --verify 'HEAD^2' >/dev/null; then
+            changed=$(git diff --no-renames --name-only 'HEAD^1' HEAD)
+            printf '%s\n' "$changed"
+            docs_only=$(printf '%s\n' "$changed" | ci/docs-only.sh)
+          fi
+          echo "文書だけの PR か: $docs_only"
+          echo "docs_only=$docs_only" >>"$GITHUB_OUTPUT"
+  test:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    # ふだんは数分。runner が黙って固まった job を、既定の 6 時間は待たない。
+    # 上限は step でなく job に付ける: step の上限は runner が数えるので、runner ごと固まると効かない。
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rust-toolchain.toml の版と、wasm32-unknown-unknown の target が入る。
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - run: cargo fmt --all --check
+      # 塞ぐ呼び出し（clippy.toml の disallowed-methods）と、鍵を握ったままの await も、ここで落ちる。
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      # wasm の時だけ build する code（ブラウザの入口）も、clippy で見る。
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p stopwatch-view-app -- -D warnings
+      # 画面（wasm）は build せず、代わりの物を埋め込んだ server で流す（build した画面では、job web が流す）。
+      - run: cargo test --locked
+      # repo の字に、1 台の環境やある人の手元を指す言い方と、コンピューターを指す「機械」と、ほかの道具の名が無いか。
+      - run: ci/check-wording.sh
+      # 見張りが、そういう字を本当に当てるか（悪い例で、当たった file と行と NG の行が出る所まで見る）。
+      - run: ci/test-check-wording.sh
+      # PR が文書だけを変えたかの判じ（ci/docs-only.sh。job changes が使う）の試験。
+      - run: ci/test-docs-only.sh
+      # image の取りのやり直し（ci/pull-image.sh）の試験。偽の docker で、途中で落ちる・止まる・在らない、を見る。
+      - run: ci/test-pull-image.sh
+  web:
+    needs: changes
+    # 文書だけの PR では飛ばす（job changes）。job changes が落ちた時は、飛ばさない。
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # rust-toolchain.toml の版と、wasm32-unknown-unknown の target が入る。
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      # wasm-bindgen の CLI（版は Cargo.lock の crate と同じ物。ci/build-web.sh が、版と target ごとの digest を固め、使うたびに見る）。
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/stopwatch-view-wasm-bindgen
+          key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-web.sh') }}
+      # 画面（crates/app）を WebAssembly にして、server が埋め込む置き場（crates/server/web/）に置く。
+      # Cargo.lock の wasm-bindgen の版が、ci/build-web.sh の表に無ければ、ここで落ちる（表に digest を足す）。
+      - run: ci/build-web.sh
+      # build した画面を埋め込んだ server の試験（job test は、代わりの物を埋め込んで流す）。
+      # STOPWATCH_VIEW_EXPECT_WEB=built で、/healthz の web の欄が built であることも見る（tests/web.rs）。
+      - run: cargo test --locked -p stopwatch-view
+        env:
+          STOPWATCH_VIEW_EXPECT_WEB: built
+  image:
+    needs: changes
+    # 文書だけの PR では飛ばす（job changes）。job changes が落ちた時は、飛ばさない。
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    # 動かす環境（Apple Container の動く Apple silicon）と同じ CPU の種類（arm64）で作る。
+    runs-on: ubuntu-24.04-arm
+    # image の中で、画面（egui）の wasm の build と、それを埋め込む server の release の build（lto）を、cache 無しで初めから流す。
+    # ほかの job より長くかかるので、時間切れは長めに取る（止まった build を、既定の 6 時間は待たない）。
+    # image の取り直し（ci/pull-image.sh。8 分まで）が入っても切れない長さにする。
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: 元の image を先に取る（registry との通信が切れたら、取りだけをやり直す）
+        run: ci/pull-image.sh Containerfile
+      # 出どころの記録（provenance・SBOM）は付けない。付ける時は、中身を見てから。
+      - run: docker build --provenance=false --sbom=false -t stopwatch-view:ci -f Containerfile .
+      - name: gitleaks を入れる（版と checksum を固定）
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gitleaks.tar.gz" | sha256sum -c -
+          sudo tar -xzf "$RUNNER_TEMP/gitleaks.tar.gz" -C /usr/local/bin gitleaks
+      - name: image に、入ってよい物だけが入っているか（中身の一覧・設定・秘密の走査）
+        run: ci/check-image.sh stopwatch-view:ci
+      - name: 空の image の中で起き、build した画面を配り、断るべき物を断り、止めて起こし直せるか
+        run: ci/smoke-image.sh stopwatch-view:ci
+  advisories:
+    needs: changes
+    # 文書だけの PR では飛ばす（job changes）。job changes が落ちた時は、飛ばさない。週の回（schedule）では流す。
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      # cargo-deny は cargo metadata で依存を読む。
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      # cargo-deny-action は使わない。流すたびに Docker Hub の image から自分を作るので、Docker Hub が断ると
+      # （429）、code と関わりなく落ちる。release の binary を、版と checksum を固定して置く
+      # （上げ方は docs/src/development.md）。取りだけを 3 度まで取り直し、checksum の違いはすぐ落とす。
+      - name: cargo-deny を入れる（版と checksum を固定）
+        env:
+          CARGO_DENY_VERSION: 0.22.0
+          CARGO_DENY_SHA256: 98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786
+        run: |
+          name="cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl"
+          mkdir -p "$HOME/deny-tools/bin"
+          curl -fsSL --retry 3 --retry-all-errors --retry-delay 5 --connect-timeout 20 -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+            "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/${name}.tar.gz"
+          echo "${CARGO_DENY_SHA256}  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" -C "$HOME/deny-tools/bin" --strip-components=1 "$name/cargo-deny"
+          echo "$HOME/deny-tools/bin" >> "$GITHUB_PATH"
+      # 弱点と、crate の license（MIT の stopwatch-view と一緒に配れる物か）。
+      # workspace の member をみな見る（root は仮想の workspace）。
+      # features の旗は付けない。見るのは、CI で build する既定の features の依存だけ。
+      - run: cargo deny --workspace check advisories licenses

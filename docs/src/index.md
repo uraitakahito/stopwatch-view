@@ -1,0 +1,10 @@
+# はじめに
+
+stopwatch-view は、GitHub Actions の run と job が、runner をどれだけ待ち、どれだけ動いたかを、時間の帯と速さの移りで見せる画面です。データは actions-stopwatch の API（読むだけ）から読みます。
+
+作りかけです。今あるのは、画面を配るサーバーと、名と「作りかけ」の字だけを出す画面です。actions-stopwatch を読む所と、時間の帯・速さの移りの画面は、これから足します。
+
+- 画面は egui で書き、WebAssembly にしてブラウザで動かします。
+- サーバー（`stopwatch-view-server`）は、画面の file を配り、`/healthz` に答えます。既定では `127.0.0.1` で待ち受け、host の中からだけ届きます。
+- データは持ちません。鍵も token も持ちません。
+- license は MIT です。
