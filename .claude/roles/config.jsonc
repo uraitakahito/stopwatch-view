@@ -56,7 +56,7 @@
     ],
   },
   "infra": {
-    // GitHub Actions の run と job を見せる画面のサーバー（stopwatch-view の container）。止めると、Product Manager が開いている画面が出なくなる。
+    // GitHub Actions の run と job を見せる画面のサーバー（stopwatch-view の container）。止めると、CEO が開いている画面が出なくなる。
     // data も volume も持たないので、起こし直しても失う物は無い。起こす・止める・版を上げるのは、heptascope と同じ
     // 「TPM に相談」（guard: tpm。DevOps Engineer メンバーだけが打てる）。
     // 起こし方は docs の「動かす」（docs/src/run.md）。
@@ -78,7 +78,7 @@
         "container delete stopwatch-view",
         "container rm stopwatch-view",
       ],
-      // host を起こし直した後に、Product Manager の roster setup が起こす container と、起こした後に確かめる URL
+      // host を起こし直した後に、CEO の roster setup が起こす container と、起こした後に確かめる URL
       // （roster の docs-site の運用のページの「設定が宣言した container（段 8）」）。
       // start の名は、上の match で guard に守られていること（roster setup が guard と同じ当て方で見て、守りの外の名は起こさない）。
       "start": ["stopwatch-view"],
