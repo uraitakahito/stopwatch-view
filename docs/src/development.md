@@ -4,7 +4,7 @@
 
 Rust は `rustup` で入れる（Homebrew の `rust` は `rust-toolchain.toml` を読まない）。版は `rust-toolchain.toml` が決め、この repo の中で `cargo` を打つと、その版と、画面を WebAssembly にする時の target（`wasm32-unknown-unknown`）が入って使われる。
 
-Rust の版を上げる時は、`Containerfile` の build の段の image（`rust:<版>-alpine`）の tag と digest も一緒に替える。この image は、Docker Hub でなく ECR Public（`public.ecr.aws/docker/library/rust`。Docker の公式の image の写し）から取る。digest は `docker buildx imagetools inspect public.ecr.aws/docker/library/rust:<版>-alpine` の `Digest`。
+Rust の版を上げる時は、`Containerfile` の build の段の image（`rust:<版>-alpine`）の tag と digest も一緒に替える。この image は、Docker Hub でなく ECR Public（`public.ecr.aws/docker/library/rust`。Docker の公式の image の写し）から取る。ECR Public が、取り元の IP の取りの量の上限（login 無しは IP ごとに月 500 GB。GitHub の runner は IP を分け合うので、待っても直らない）で断った時だけ、CI と release は、同じ digest の物を mirror.gcr.io（`mirror.gcr.io/library/rust`。Google の Docker Hub の写し）から取り、`docker build --build-context` で `FROM` の名をそれに替える（`ci/pull-image.sh --contexts`）。digest は `docker buildx imagetools inspect public.ecr.aws/docker/library/rust:<版>-alpine` の `Digest`。版を上げたら、mirror.gcr.io にも同じ digest があるかを `docker buildx imagetools inspect mirror.gcr.io/library/rust:<版>-alpine` で見る（無くても、ふだんの ECR Public の取りは変わらない。断られた時の予備が「在らない」で落ちるだけ）。
 
 CI の job `advisories` の cargo-deny は、release の binary を版と checksum で固定して置く。上げる時は `.github/workflows/ci.yml` の `CARGO_DENY_VERSION` と `CARGO_DENY_SHA256` を一緒に替える（checksum は、[cargo-deny の release](https://github.com/EmbarkStudios/cargo-deny/releases) に付いている `…-x86_64-unknown-linux-musl.tar.gz.sha256` の値）。
 
@@ -104,7 +104,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `build-web.sh` | 画面を WebAssembly にして `crates/server/web/` に置く。wasm-bindgen の CLI は、`Cargo.lock` の版の release の binary を、表の digest と突き合わせて取る |
 | `check-wording.sh`・`test-check-wording.sh` | 字の見張りと、その試験 |
 | `docs-only.sh`・`test-docs-only.sh` | PR が文書（`README.md` と `docs/` の下）だけを変えたかの判じと、その試験 |
-| `pull-image.sh`・`test-pull-image.sh` | `Containerfile` の元の image を、digest で先に取る（取り損ねたら、取りだけをやり直す）と、その試験 |
+| `pull-image.sh`・`test-pull-image.sh` | `Containerfile` の元の image を、digest で先に取る（取り損ねたら、取りだけをやり直す。ECR Public が取りの量の上限で断ったら、`--contexts` の時は mirror.gcr.io から取る）と、その試験 |
 | `check-image.sh`・`check-licenses.sh`・`scan-binary.sh`・`image-contents.txt`・`strings-deny.txt`・`strings-allow.txt` | 出す image に入ってよい物だけが入っているか（中身の一覧・設定・許しの文の一覧・秘密の走査） |
 | `smoke-image.sh` | image が空の image の中で起き、画面を配り、断るべき物を断り、止める合図で 0 で終わり、起こし直せるか |
 | `gen.sh` | 定義（`model/`）から、呼ぶ側の crate（`crates/actions-stopwatch-client/`）を作り直す。`--check` は作り直して入れてある物と比べる。`--lock` は `model/smithy-lock.json` を作り直す |
@@ -123,7 +123,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 | `model` | 定義の写しが actions-stopwatch の tag の物と同じか（`ci/check-model-copy.sh`）と、定義から作り直した crate が入れてある物と同じか（`ci/gen.sh --check`） |
 | `web` | 画面を build し、それを埋め込んだ server の試験を流す（`/healthz` の `web` が `built`） |
 | `e2e` | arm64 の runner で、画面を build し、それを埋め込んだ server（debug）を、偽の actions-stopwatch（`e2e/stub.mjs`）に向けて起こし、Chromium で画面の試験を流す（落ちたら、報告と写しを残す） |
-| `image` | arm64 の runner で `Containerfile` から image を作り、`ci/check-image.sh` と `ci/smoke-image.sh` で見る。元の image は `ci/pull-image.sh` で先に取る（ECR Public から。Docker Hub からは取らない） |
+| `image` | arm64 の runner で `Containerfile` から image を作り、`ci/check-image.sh` と `ci/smoke-image.sh` で見る。元の image は `ci/pull-image.sh` で先に取る（ECR Public から。取りの量の上限で断られたら mirror.gcr.io から同じ digest で取り、`--build-context` で build に渡す。Docker Hub からは取らない） |
 | `advisories` | cargo-deny で、依存の弱点と license を見る（PR ごとと、週に 1 度） |
 
 release の tag（`v*`）では `release.yml` が image を置き、release を作る（手順は [release を出す](release.md)）。

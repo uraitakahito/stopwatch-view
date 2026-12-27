@@ -4,7 +4,8 @@
 # data も鍵も持たない（volume も付けない）。
 # build の段の Rust の版は rust-toolchain.toml と合わせる（合わないと、build の中で別の版を取りに行く）。
 # image は、Docker の公式の image の写し（Amazon の ECR Public）から取る。Docker Hub は、CI の runner の共用の login が断られると、
-# code と関わりなく build が落ちる。digest は Docker Hub の物と同じ。上げ方は docs/src/development.md の「道具」。
+# code と関わりなく build が落ちる。digest は Docker Hub の物と同じ。ECR Public が取りの量の上限で断った時は、CI が同じ digest を
+# mirror.gcr.io から取って build に渡す（ci/pull-image.sh の --contexts）。上げ方は docs/src/development.md の「道具」。
 FROM public.ecr.aws/docker/library/rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071e07cabc5afba4ddbe077631a80e4e742a760c38beadc33 AS build
 # bash と curl は ci/build-web.sh が使う（wasm-bindgen の CLI を取る）。tar・gzip・sha256sum・awk は、alpine に初めから在る物（busybox）で足りる。
 RUN apk add --no-cache musl-dev bash curl
