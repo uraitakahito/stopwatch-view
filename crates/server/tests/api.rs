@@ -131,7 +131,7 @@ async fn timelines_は_repo_の絞りを渡す() {
 }
 
 #[tokio::test]
-async fn 期間は_8_日まで_形の違う問いは_400() {
+async fn 期間は_timelines_が_8_日_trends_が_90_日まで_形の違う問いは_400() {
     let fake = Fake::start(rows(1)).await;
     let router = app(&fake.url, |_| {});
     ok_json(
@@ -139,12 +139,34 @@ async fn 期間は_8_日まで_形の違う問いは_400() {
         "/api/timelines?from=2026-12-01T00:00:00Z&to=2026-12-09T00:00:00Z",
     )
     .await;
-    for (query, code, message) in [
+    // 長さの上限は、timelines が 8 日、trends が 90 日。
+    for (path, query, message) in [
         (
+            "/api/timelines",
             "from=2026-12-01T00:00:00Z&to=2026-12-09T00:00:01Z",
-            "errors.query.window",
             "期間（from から to まで）は 8 日まで",
         ),
+        (
+            "/api/trends",
+            "from=2026-09-01T00:00:00Z&to=2026-11-30T00:00:01Z",
+            "期間（from から to まで）は 90 日まで",
+        ),
+    ] {
+        let (status, headers, body) = send(&router, get(&format!("{path}?{query}"))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}?{query}: {body}");
+        let got = refused(&headers, &body, "ValidationException");
+        assert_eq!(
+            got,
+            (message.to_owned(), "errors.query.window".to_owned()),
+            "{path}?{query}"
+        );
+    }
+    ok_json(
+        &router,
+        "/api/trends?from=2026-09-01T00:00:00Z&to=2026-11-30T00:00:00Z",
+    )
+    .await;
+    for (query, code, message) in [
         (
             "to=2026-12-02T00:00:00Z",
             "errors.query.time",
@@ -206,6 +228,47 @@ async fn 行の上限を超えれば切って_truncated() {
     let json = ok_json(&router, &format!("/api/timelines?{DAY}")).await;
     assert_eq!(json["runs"].as_array().unwrap().len(), 400);
     assert_eq!(json["truncated"], false);
+}
+
+#[tokio::test]
+async fn _8_日を越える_trends_は行の上限で切らずに日ごとにまとめる() {
+    let fake = Fake::start(rows(450)).await;
+    let router = app(&fake.url, |c| c.max_rows = 300);
+    let long = "from=2026-11-01T00:00:00Z&to=2026-12-02T00:00:00Z";
+    let json = ok_json(&router, &format!("/api/trends?{long}&offset=0")).await;
+    assert_eq!(json["truncated"], false);
+    let days = json["days"].as_array().unwrap();
+    let counted: u64 = days.iter().map(|d| d["count"].as_u64().unwrap()).sum();
+    assert_eq!(counted, 450);
+    assert_eq!(json["from"], "2026-11-01T00:00:00Z");
+    // 頁は終わりまで（200 件ずつで 3 頁）。
+    assert_eq!(fake.count("/api/run-timelines"), 3);
+    // 8 日まで（同じ行の上限 300）なら、今のまま行の上限で切る。
+    let short = ok_json(&router, &format!("/api/trends?{DAY}")).await;
+    assert_eq!(short["truncated"], true);
+}
+
+#[tokio::test]
+async fn _8_日を越える_trends_の控えは_offset_ごとに分け_長く持つ() {
+    let fake = Fake::start(rows(20)).await;
+    let router = app(&fake.url, |c| {
+        c.cache_ttl = Duration::from_millis(50);
+        c.long_trends_ttl = Duration::from_millis(400);
+    });
+    let long = "from=2026-11-01T00:00:00Z&to=2026-12-02T00:00:00Z";
+    let jst = ok_json(&router, &format!("/api/trends?{long}&offset=540")).await;
+    assert_eq!(fake.count("/api/run-timelines"), 1);
+    // 時差が違えば、日の境が違うので、別に読む。
+    let west = ok_json(&router, &format!("/api/trends?{long}&offset=-60")).await;
+    assert_eq!(fake.count("/api/run-timelines"), 2);
+    assert_ne!(jst["days"][0]["day"], west["days"][0]["day"]);
+    // 行の控え（50 ms）より長く、長い推移の控え（400 ms）の内なら、読み直さない。
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    ok_json(&router, &format!("/api/trends?{long}&offset=540")).await;
+    assert_eq!(fake.count("/api/run-timelines"), 2);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    ok_json(&router, &format!("/api/trends?{long}&offset=540")).await;
+    assert_eq!(fake.count("/api/run-timelines"), 3);
 }
 
 #[tokio::test]

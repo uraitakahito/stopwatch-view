@@ -17,7 +17,7 @@ use stopwatch_view_app::theme;
 use stopwatch_view_app::timeline::{
     BADGE_SIZE, Chips, Input, Layout, Measure, badge_width, layout,
 };
-use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS};
+use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS, ticks};
 use stopwatch_view_app::{App, Request, View};
 use stopwatch_view_core::api::{
     AttemptDetail, JobRow, RunAnswer, RunRow, Span, StepRow, TimelinesAnswer, TrendsAnswer,
@@ -828,10 +828,71 @@ fn 狭い画面では幅の札を_2_段目に置き_読めていない字を札�
         .unwrap()
         .rect();
     assert!(stale.min.x > bar.spans[3].max.x);
+    // 字は、札の真ん中の高さに並ぶ。
+    assert_eq!(stale.center().y, bar.spans[3].center().y);
     // 札は 2 段目でも押せる。
     let mut harness = harness;
     click(&mut harness, bar.spans[0].center());
     assert_eq!(harness.state().window().seconds(), 3600);
+}
+
+#[test]
+fn 札の段は窓の長さで替わらず_英語の長い字でも_2_段目で重ならない() {
+    // 日をまたがない 6 時間と、またぐ 1 日で、段が同じ（1520〜1566 点の幅でも、押した札が動かない）。
+    for width in [1000.0, 1540.0, 1600.0] {
+        let mut harness = harness(loaded(""), width, 960.0);
+        let before = harness.state().layout().bar.spans;
+        click(&mut harness, before[2].center());
+        assert_eq!(harness.state().window().seconds(), 86_400);
+        assert_eq!(harness.state().layout().bar.spans, before, "{width}");
+    }
+    let harness = harness(loaded("#lang=en"), 1000.0, 640.0);
+    let bar = harness.state().layout().bar;
+    for k in 0..3 {
+        assert!(bar.spans[k].max.x < bar.spans[k + 1].min.x);
+    }
+    for r in bar.spans {
+        assert!(bar.tabs.iter().chain(&bar.chips).all(|o| !o.intersects(r)));
+    }
+}
+
+#[test]
+fn 窓を掴んで動かした後に幅の札を押すと_今に付いて動く窓に戻り_url_から_from_to_を外す() {
+    let mut harness = harness(loaded(""), 1600.0, 960.0);
+    let lanes = harness.state().layout().lanes;
+    let start = lanes.center();
+    harness.event(egui::Event::PointerMoved(start));
+    harness.event(egui::Event::PointerButton {
+        pos: start,
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    for dx in [20.0, 60.0, 120.0] {
+        harness.event(egui::Event::PointerMoved(start + vec2(dx, 0.0)));
+        harness.run();
+    }
+    harness.event(egui::Event::PointerButton {
+        pos: start + vec2(120.0, 0.0),
+        button: egui::PointerButton::Primary,
+        pressed: false,
+        modifiers: egui::Modifiers::NONE,
+    });
+    harness.run();
+    // 動かしたので、今に付いて動くのをやめ、`#` に窓を書く。
+    assert_ne!(harness.state().window().to, NOW);
+    assert!(harness.state().hash().contains("&from="));
+    let bar = harness.state().layout().bar;
+    click(&mut harness, bar.spans[1].center());
+    assert_eq!(
+        harness.state().window(),
+        Window {
+            from: NOW - 6 * 3600,
+            to: NOW
+        }
+    );
+    assert_eq!(harness.state().hash(), "#view=timeline");
 }
 
 #[test]
@@ -1438,8 +1499,9 @@ const WORKFLOWS: [(&str, &str); 12] = [
     (BETA, "release.yml"),
 ];
 
-/// 移りの答え（今に終わる 8 日、日本の時刻の日。12-09〜12-17 の 9 日）。workflow ごとに、日に `6 + (12 − 番号)` 本（12-12 は
-/// 3 本、12-17（今日）は 2 本。中抜きの点）。run の秒は 60 + 日 × 10 + 番号、12-14 に 1 本落ちる。
+/// 移りの行（日本の時刻の 12-09〜12-17 の 9 日）。workflow ごとに、日に `6 + (12 − 番号)` 本（12-12 は 3 本、12-17（今日）は
+/// 2 本。中抜きの点）。run の秒は 60 + 日 × 10 + 番号、12-14 に 1 本落ちる。今に終わる 8 日（帯の画面の行の線）は 9 日をみな、
+/// 既定の 7 日（移りの画面）は 12-10〜12-17 の 8 日を数える。
 fn trend_rows() -> Vec<RunRow> {
     let mut rows = Vec::new();
     let mut id = 10_000;
@@ -1482,8 +1544,17 @@ fn trend_rows() -> Vec<RunRow> {
     rows
 }
 
+/// 移りの画面の既定（今に終わる 7 日）の答え。
 fn trends_answer() -> TrendsAnswer {
-    let (from, to) = (NOW - 8 * 86_400, NOW);
+    trends_answer_for(Window {
+        from: NOW - 7 * 86_400,
+        to: NOW,
+    })
+}
+
+/// 期間 `window` の移りの答え（[`trend_rows`] を数える）。
+fn trends_answer_for(window: Window) -> TrendsAnswer {
+    let (from, to) = (window.from, window.to);
     let (days, summaries) =
         stopwatch_view_core::trends::trends(&trend_rows(), at(from), at(to), JST);
     TrendsAnswer {
@@ -1504,15 +1575,33 @@ fn loaded_all(hash: &str) -> App {
             Request::Timelines { window, .. } => {
                 app.answered(&request, 200, &answer(*window, rows()))
             }
-            Request::Trends { .. } => app.answered(
+            Request::Trends { window, .. } => app.answered(
                 &request,
                 200,
-                &serde_json::to_vec(&trends_answer()).unwrap(),
+                &serde_json::to_vec(&trends_answer_for(*window)).unwrap(),
             ),
             _ => {}
         }
     }
     app
+}
+
+/// 求めた移り（見方や日数を替えた後の物）に答え、描き直す。答えた移りの期間を返す。
+fn answer_trends(harness: &mut Harness<'_, App>) -> Vec<Window> {
+    let app = harness.state_mut();
+    let mut windows = Vec::new();
+    for request in app.requests() {
+        if let Request::Trends { window, .. } = &request {
+            windows.push(*window);
+            app.answered(
+                &request,
+                200,
+                &serde_json::to_vec(&trends_answer_for(*window)).unwrap(),
+            );
+        }
+    }
+    harness.run();
+    windows
 }
 
 fn trends_layout<'a>(harness: &'a Harness<'_, App>) -> &'a trends_screen::Placed {
@@ -1523,14 +1612,14 @@ fn trends_layout<'a>(harness: &'a Harness<'_, App>) -> &'a trends_screen::Placed
 fn 移りの答えは_開いた時に読み_5_分ごとに読み直し_読めなければ_15_秒後() {
     let mut app = App::starting("#view=trends", NOW as f64 * 1000.0, JST);
     let requests = app.requests();
-    // 移りの画面では、窓・8 日の帯は読まない。
+    // 移りの画面では、窓・8 日の帯は読まない。移りは既定の 7 日。
     assert_eq!(
         requests,
         vec![
             Request::Repos,
             Request::Trends {
                 window: Window {
-                    from: NOW - 8 * 86_400,
+                    from: NOW - 7 * 86_400,
                     to: NOW
                 },
                 offset_minutes: JST
@@ -1539,7 +1628,7 @@ fn 移りの答えは_開いた時に読み_5_分ごとに読み直し_読めな
     );
     assert_eq!(
         requests[1].path(),
-        "/api/trends?from=2026-12-09T07:00:00Z&to=2026-12-17T07:00:00Z&offset=540"
+        "/api/trends?from=2026-12-10T07:00:00Z&to=2026-12-17T07:00:00Z&offset=540"
     );
     assert_eq!(app.status().state, "loading");
     app.answered(&requests[1], 0, b"");
@@ -1579,6 +1668,15 @@ fn 移りの札を押すと移りの画面になり_数の多い順に上から_
     click(&mut harness, pos2(tab[0], tab[1]));
     assert_eq!(harness.state().view(), View::Trends);
     assert_eq!(harness.state().hash(), "#view=trends");
+    // 帯の画面の行の線の 8 日の答えは出さず、7 日を読む。
+    assert_eq!(harness.state().status().state, "loading");
+    assert_eq!(
+        answer_trends(&mut harness),
+        vec![Window {
+            from: NOW - 7 * 86_400,
+            to: NOW
+        }]
+    );
     let status = harness.state().status();
     assert_eq!(
         (status.view, status.cards, status.state),
@@ -1590,12 +1688,12 @@ fn 移りの札を押すと移りの画面になり_数の多い順に上から_
         (TOP_CARDS, 9, 3)
     );
     for label in [
-        "2 repo ・ 8 日（12-09〜12-17・UTC+9）",
+        "2 repo ・ 7 日（12-10〜12-17・UTC+9）",
         // いちばん多いのは alpha の build.yml（日に 18 本）。終わりの日（12-17）の中ほどは 60 + 80 = 2分20秒。
         "2分20秒",
         "待ち 中ほど 13秒",
         "ほか 3 個 ▾",
-        "12-09",
+        "12-10",
         "12-17",
     ] {
         assert!(
@@ -1608,8 +1706,8 @@ fn 移りの札を押すと移りの画面になり_数の多い順に上から_
     // build.yml は alpha と beta の 2 枚。上から 9 枚に入らない（数の少ない）beta の lint・test・release は無い。
     assert_eq!(harness.query_all_by_label("build.yml").count(), 2);
     assert!(harness.query_by_label("release.yml").is_none());
-    // 板は、見方の札 2・絞りの札 3・言葉の札・札 9・「ほか」の札 1。
-    assert_eq!(harness.state().scene().panels.len(), 16);
+    // 板は、見方の札 2・日数の札 4・絞りの札 3・言葉の札・札 9・「ほか」の札 1。
+    assert_eq!(harness.state().scene().panels.len(), 20);
 }
 
 #[test]
@@ -1617,6 +1715,9 @@ fn 札の図の決まり() {
     let answer = trends_answer();
     let input = trends_screen::Input {
         answer: Some(&answer),
+        days: 7,
+        since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips {
             repo: Some(ALPHA),
             ..Chips::default()
@@ -1639,13 +1740,13 @@ fn 札の図の決まり() {
             .filter(|i| i.kind == kind as u8 as f32)
             .count()
     };
-    // 札ごとに、9 日の点: 試みが 5 つより少ない日（12-12 と 12-17）は中抜きの点、ほかは点。
+    // 札ごとに、8 日の点: 試みが 5 つより少ない日（12-12 と 12-17）は中抜きの点、ほかは点。
     assert_eq!(of(Kind::Ring), 8 * 2);
-    assert_eq!(of(Kind::Dot), 8 * 7);
-    assert_eq!(placed.points.len(), 8 * 9);
-    // 遅い 1 割までの面は、札ごとに 1 つ（9 日の上と下で 18 の点）。
+    assert_eq!(of(Kind::Dot), 8 * 6);
+    assert_eq!(placed.points.len(), 8 * 8);
+    // 遅い 1 割までの面は、札ごとに 1 つ（8 日の上と下で 16 の点）。
     assert_eq!(placed.scene.areas.len(), 8);
-    assert!(placed.scene.areas.iter().all(|a| a.points.len() == 18));
+    assert!(placed.scene.areas.iter().all(|a| a.points.len() == 16));
     // 落ちた日（12-14）の「×」は札ごとに 1 つ。
     assert_eq!(placed.texts.iter().filter(|t| t.text == "×").count(), 8);
     assert_eq!(placed.texts.iter().filter(|t| t.text == "待ち").count(), 8);
@@ -1653,7 +1754,7 @@ fn 札の図の決まり() {
     let p = placed.points[0];
     assert_eq!(placed.point(p.rect.center()), Some(p.day));
     // 中ほどは右へ上がる（日ごとに 10 秒ずつ長い）: 点の y は、後の日ほど小さい。
-    let ys: Vec<f32> = placed.points[..9]
+    let ys: Vec<f32> = placed.points[..8]
         .iter()
         .map(|p| p.rect.center().y)
         .collect();
@@ -1667,6 +1768,9 @@ fn 変わりの字は向きの印と初めの日を出す() {
     answer.summaries[1].duration_change_percent = Some(-8.0);
     let input = trends_screen::Input {
         answer: Some(&answer),
+        days: 7,
+        since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: true,
@@ -1676,8 +1780,8 @@ fn 変わりの字は向きの印と初めの日を出す() {
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let placed = trends_screen::place(&input, screen);
     let has = |label: &str| placed.texts.iter().any(|t| t.text == label);
-    assert!(has("▲ +12.3 %（12-09 比）"));
-    assert!(has("▼ −8.0 %（12-09 比）"));
+    assert!(has("▲ +12.3 %（12-10 比）"));
+    assert!(has("▼ −8.0 %（12-10 比）"));
 }
 
 #[test]
@@ -1693,6 +1797,9 @@ fn 期間の字の_repo_の数は_離れて並ぶ札の_repo_を_1_つに数え�
     }
     let input = trends_screen::Input {
         answer: Some(&answer),
+        days: 7,
+        since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: false,
@@ -1705,7 +1812,7 @@ fn 期間の字の_repo_の数は_離れて並ぶ札の_repo_を_1_つに数え�
         placed
             .texts
             .iter()
-            .any(|t| t.text == "2 repo ・ 8 日（12-09〜12-17・UTC+9）")
+            .any(|t| t.text == "2 repo ・ 7 日（12-10〜12-17・UTC+9）")
     );
 }
 
@@ -1760,6 +1867,9 @@ fn 読む間と読めない時は字を出す() {
     let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
     let mut input = trends_screen::Input {
         answer: None,
+        days: 7,
+        since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: false,
@@ -1780,7 +1890,7 @@ fn 読む間と読めない時は字を出す() {
     input.chips.repo = Some("example/none");
     assert!(has(
         &input,
-        "この repo には、この 8 日に終わった run がありません"
+        "この repo には、この 7 日に終わった run がありません"
     ));
 }
 
@@ -1805,11 +1915,12 @@ fn 帯の_repo_の行の線を押すと_その_repo_に絞った移りの画面�
     assert_eq!(harness.state().view(), View::Trends);
     assert_eq!(harness.state().repo(), Some(ALPHA));
     assert_eq!(harness.state().hash(), "#view=trends&repo=example/alpha");
+    answer_trends(&mut harness);
     assert_eq!(harness.state().status().cards, 8);
     assert!(harness.query_by_label("repo: alpha").is_some());
     assert!(
         harness
-            .query_by_label("1 repo ・ 8 日（12-09〜12-17・UTC+9）")
+            .query_by_label("1 repo ・ 7 日（12-10〜12-17・UTC+9）")
             .is_some()
     );
     let all = trends_layout(&harness).bar.clear[0].unwrap();
@@ -1831,9 +1942,9 @@ fn lanes_width_without_trends() -> f32 {
 #[test]
 fn 札の点を押すと_その日を窓にして_その_repo_に絞った帯の画面へ() {
     let mut harness = harness(loaded_all("#view=trends"), 1600.0, 960.0);
-    // いちばん多い alpha の build.yml の、12-13 の点。
+    // いちばん多い alpha の build.yml の、12-13 の点（12-10 から 4 つ目）。
     let placed = trends_layout(&harness);
-    let point = placed.points[4];
+    let point = placed.points[3];
     click(&mut harness, point.rect.center());
     let app = harness.state();
     assert_eq!(app.view(), View::Timeline);
@@ -1893,6 +2004,209 @@ fn url_の_hash_の_view_trends_と_repo_を読む() {
     assert!(!harness.state().animating());
 }
 
+#[test]
+fn 日数の札を押すと_その日数の期間を読み_url_に_days_を書き_帯に戻っても行の線を読み直さない() {
+    let mut harness = harness(loaded_all(""), 1600.0, 960.0);
+    let tab = harness.state().layout().bar.tabs[1];
+    click(&mut harness, tab.center());
+    answer_trends(&mut harness);
+    assert_eq!(harness.state().trend_days(), 7);
+    // 4 つの札は、絞りの札より左に並ぶ。段は、いちばん長い形の期間の字（「記録は MM-DD から」の付く物）で判じるので、
+    // 1600 点の画面では期間の字の下の 2 段目。
+    let bar = trends_layout(&harness).bar;
+    let top = bar.tabs[0].min.y - 18.0;
+    for (k, label) in ["7 日", "14 日", "30 日", "90 日"].into_iter().enumerate() {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+        assert_eq!(bar.spans[k].min.y, top + 51.0, "{label}");
+        assert!(bar.spans[k].max.x < bar.chips[0].min.x, "{label}");
+    }
+    click(&mut harness, bar.spans[2].center());
+    assert_eq!(harness.state().trend_days(), 30);
+    assert_eq!(harness.state().hash(), "#view=trends&days=30");
+    // 読む間は前の 7 日を出さない。期間の終わりは、今（NOW。5 分の境）。
+    assert_eq!(harness.state().status().state, "loading");
+    assert_eq!(
+        answer_trends(&mut harness),
+        vec![Window {
+            from: NOW - 30 * 86_400,
+            to: NOW
+        }]
+    );
+    assert_eq!(harness.state().status().state, "ready");
+    assert!(
+        harness
+            .query_by_label("2 repo ・ 30 日（11-17〜12-17・UTC+9）")
+            .is_some()
+    );
+    // 30 日の期間は 31 の日（刻みは日ごと）。行は 12-09 からなので、札ごとの点は 9 つ（描いた札は 9 枚）。
+    assert_eq!(ticks(31).len(), 31);
+    assert_eq!(trends_layout(&harness).points.len(), 9 * 9);
+    // 帯の画面に戻ると、まだ新しい 8 日の答えで行の線を出し、読み直さない。
+    let tab = trends_layout(&harness).bar.tabs[0];
+    click(&mut harness, tab.center());
+    assert_eq!(harness.state().view(), View::Timeline);
+    assert_eq!(harness.state().layout().lines.len(), 2);
+    assert!(
+        !harness
+            .state_mut()
+            .requests()
+            .iter()
+            .any(|r| matches!(r, Request::Trends { .. }))
+    );
+    // 移りの画面に戻っても、30 日の答えをそのまま出す。
+    let tab = harness.state().layout().bar.tabs[1];
+    click(&mut harness, tab.center());
+    assert_eq!(harness.state().status().state, "ready");
+    assert_eq!(harness.state().hash(), "#view=trends&days=30");
+}
+
+#[test]
+fn 日数の札は_読む間と読めた後で段を移らない() {
+    for width in [1280.0, 1440.0, 1600.0] {
+        let mut harness = harness(loaded_all("#view=trends"), width, 960.0);
+        let before = trends_layout(&harness).bar.spans;
+        click(&mut harness, before[3].center());
+        // 読む間（答えが無く、期間の字は「90 日」だけ）。
+        assert_eq!(harness.state().status().state, "loading");
+        assert_eq!(trends_layout(&harness).bar.spans, before, "{width} 読む間");
+        answer_trends(&mut harness);
+        assert_eq!(harness.state().status().state, "ready");
+        assert_eq!(
+            trends_layout(&harness).bar.spans,
+            before,
+            "{width} 読めた後"
+        );
+    }
+}
+
+#[test]
+fn 読めなかった訳と待ちは_その長さの移りだけに出し_ほかの長さは待たずに読む() {
+    // 帯の画面で 8 日が読めなかった直後に、移りの画面へ替える。
+    let mut app = App::starting("", NOW as f64 * 1000.0, JST);
+    let eight = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Trends { .. }))
+        .unwrap();
+    app.answered(&eight, 502, br#"{"message":"x"}"#);
+    app.apply_hash("#view=trends");
+    // 7 日はまだ読んでいないので、8 日の訳は出さず、15 秒を待たずに 7 日を読む。
+    assert_eq!(app.status().state, "loading");
+    let week = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Trends { .. }))
+        .unwrap();
+    assert_eq!(
+        week,
+        Request::Trends {
+            window: Window {
+                from: NOW - 7 * 86_400,
+                to: NOW
+            },
+            offset_minutes: JST
+        }
+    );
+    // 読む間に 30 日へ替えると、届いた 7 日の答えは捨て、30 日を読む。
+    app.apply_hash("#view=trends&days=30");
+    app.answered(&week, 200, &serde_json::to_vec(&trends_answer()).unwrap());
+    app.apply_hash("#view=trends");
+    assert_eq!(app.status().state, "loading");
+    assert!(
+        app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Trends { window, .. } if window.seconds() == 7 * 86_400))
+    );
+}
+
+#[test]
+fn url_の_days_で日数を読み_長い期間は_5_分の境に終わり_刻みを_7_日ごとにする() {
+    // 今を 5 分の境の 2 分 30 秒後にする。
+    let now = NOW + 150;
+    let mut app = App::starting("#view=trends&days=90", now as f64 * 1000.0, JST);
+    assert_eq!(app.trend_days(), 90);
+    assert_eq!(app.hash(), "#view=trends&days=90");
+    let requests = app.requests();
+    let trends = requests
+        .iter()
+        .find(|r| matches!(r, Request::Trends { .. }))
+        .unwrap();
+    assert_eq!(
+        trends.path(),
+        "/api/trends?from=2026-09-18T07:00:00Z&to=2026-12-17T07:00:00Z&offset=540"
+    );
+    // 7 日は分の境（帯の窓と同じ）。
+    app.apply_hash("#view=trends");
+    assert_eq!(app.trend_days(), 7);
+    let week = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Trends { .. }));
+    // 90 日を読んでいる間は、次の問いを出さない（答えてから 7 日を読む）。
+    assert!(week.is_none());
+    // 90 日が読めなくても、7 日の画面にはその訳を出さず、待たずに 7 日を読む。
+    app.answered(trends, 0, b"");
+    assert_eq!(app.status().state, "loading");
+    assert!(
+        app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Trends { window, .. } if window.seconds() == 7 * 86_400))
+    );
+    // 知らない日数は既定の 7 日。
+    for hash in ["#view=trends&days=8", "#view=trends&days=abc"] {
+        let app = App::starting(hash, now as f64 * 1000.0, JST);
+        assert_eq!(
+            (app.trend_days(), app.hash()),
+            (7, "#view=trends".to_owned()),
+            "{hash}"
+        );
+    }
+    // 31 日より多い期間の刻みは、終わりの日から 7 日ごと。
+    let marks = ticks(91);
+    assert_eq!(marks.len(), 13);
+    assert_eq!(marks.last(), Some(&90));
+    assert!(marks.windows(2).all(|w| w[1] - w[0] == 7));
+}
+
+#[test]
+fn 期間の初めが記録の初めより前なら_記録は_mm_dd_から_を足す() {
+    let answer = trends_answer_for(Window {
+        from: NOW - 30 * 86_400,
+        to: NOW,
+    });
+    let mut input = trends_screen::Input {
+        answer: Some(&answer),
+        days: 30,
+        since: Some(NOW - 9 * 86_400),
+        offset: i64::from(JST) * 60,
+        chips: Chips::default(),
+        lang: Lang::Ja,
+        expanded: false,
+        first_row: 0,
+        failure: None,
+    };
+    let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1600.0, 960.0));
+    let has = |input: &trends_screen::Input<'_>, label: &str| {
+        trends_screen::place(input, screen)
+            .texts
+            .iter()
+            .any(|t| t.text == label)
+    };
+    assert!(has(
+        &input,
+        "2 repo ・ 30 日（11-17〜12-17・UTC+9） ・ 記録は 12-08 から"
+    ));
+    // 記録の初めが期間の初めより前なら足さない。
+    input.since = Some(NOW - 31 * 86_400);
+    assert!(has(&input, "2 repo ・ 30 日（11-17〜12-17・UTC+9）"));
+    input.lang = Lang::En;
+    input.since = Some(NOW - 9 * 86_400);
+    assert!(has(
+        &input,
+        "2 repos · 30 days (11-17–12-17 · UTC+9) · records from 12-08"
+    ));
+}
+
 // ---- 絞り・URL の `#`・言葉・動きを減らす設定 ----
 
 const LINT: &str = ".github/workflows/lint.yml";
@@ -1914,10 +2228,10 @@ fn loaded_mixed(hash: &str) -> App {
             Request::Timelines { window, .. } => {
                 app.answered(&request, 200, &answer(*window, mixed_rows()))
             }
-            Request::Trends { .. } => app.answered(
+            Request::Trends { window, .. } => app.answered(
                 &request,
                 200,
-                &serde_json::to_vec(&trends_answer()).unwrap(),
+                &serde_json::to_vec(&trends_answer_for(*window)).unwrap(),
             ),
             _ => {}
         }

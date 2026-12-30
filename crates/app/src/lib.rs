@@ -47,7 +47,9 @@ use stopwatch_view_core::timeline::{
     DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, SPANS, Window, density, next_long_wait, rfc3339,
     times,
 };
-use stopwatch_view_core::trends::{day_bounds, local_days, repo_days};
+use stopwatch_view_core::trends::{
+    DEFAULT_TREND_DAYS, TREND_DAYS, day_bounds, local_days, repo_days, trend_window,
+};
 
 use filter::{Chip, Filters, Outcome, counts, short};
 use hash::Params;
@@ -67,7 +69,7 @@ pub const SLOW_POLL_SECONDS: i64 = 24 * 60 * 60;
 pub const OVERVIEW_MS: f64 = 300_000.0;
 pub const REPOS_MS: f64 = 300_000.0;
 
-/// 移りの答え（今に終わる 8 日。帯の画面の行の線にも使う）を読み直す間（ミリ秒）。読めなければ 15 秒後。
+/// 移りの答え（移りの画面では選んだ日数、帯の画面では行の線のための 8 日）を読み直す間（ミリ秒）。読めなければ 15 秒後。
 pub const TRENDS_MS: f64 = 300_000.0;
 
 /// 移りの画面で、札の段を 1 段送るホイールの量（点）。
@@ -116,7 +118,8 @@ pub enum Request {
     Overview { window: Window },
     /// `/api/runs/{id}`（開いた run の板）。
     Run { id: i64 },
-    /// `/api/trends`（今に終わる 8 日。移りの画面と、帯の画面の行の線）。repo は絞らない（絞りは画面がする）。
+    /// `/api/trends`（移りの画面では選んだ日数（[`trend_window`]）、帯の画面では行の線のための今に終わる 8 日）。repo は絞らない
+    /// （絞りは画面がする）。
     Trends { window: Window, offset_minutes: i32 },
 }
 
@@ -219,7 +222,7 @@ pub struct Choice {
     /// 選ぶと絞る値（repo の名・workflow の file の path・結果の `result=` の字）。無ければ「すべて」（絞りを外す）。
     pub value: Option<String>,
     pub label: String,
-    /// 数（帯の画面では、窓に始まった run のうち、ほかの絞りに合う物。移りの画面では、8 日の試みの数）。
+    /// 数（帯の画面では、窓に始まった run のうち、ほかの絞りに合う物。移りの画面では、選んだ日数の試みの数）。
     pub count: Option<usize>,
 }
 
@@ -273,8 +276,9 @@ pub struct App {
     reduced_motion: bool,
     /// egui の部品の動きを、どちらの設定に合わせたか（まだ合わせていなければ無い）。
     styled_motion: Option<bool>,
-    /// `/api/repos` の repo の名。
+    /// `/api/repos` の repo の名と、いちばん早い `recordedSince`（UNIX の秒。記録はこれより前に無い）。
     listed: Vec<String>,
+    recorded_since: Option<i64>,
     answer: Option<TimelinesAnswer>,
     /// 窓の答えの行のうち、workflow と結果の絞りに合う物（帯・数の板・重ねた中身は、これを使う）。
     shown: Vec<RunRow>,
@@ -313,12 +317,14 @@ pub struct App {
     all_steps: bool,
     /// run の板の「GitHub で開く」を押した時の行き先（ブラウザが新しい tab で開き、取り去る）。
     open: Option<String>,
-    /// 移りの答え・読めなかった訳・読んでいるか・最後に読めた時刻・次に読んでよい時刻（読めなかった時に待つ）。
-    trends: Option<TrendsAnswer>,
-    trends_failure: Option<Failure>,
+    /// 移りの答えと読めた時刻（期間の長さごとに 1 つ。帯の画面の行の線の 8 日と、移りの画面の日数の物だけを残す。見方を
+    /// 替えても、もう一方の答えを読み直すまで出しておける）・読めなかった期間の長さと訳と次に読んでよい時刻（その長さを
+    /// 読む時だけ待ち、訳を出す。ほかの長さには持ち越さない）・読んでいるか。
+    trends: Vec<(TrendsAnswer, f64)>,
+    trends_failure: Option<(i64, Failure, f64)>,
     trends_asking: bool,
-    trends_at: Option<f64>,
-    trends_retry_at: f64,
+    /// 移りの画面の日数（[`TREND_DAYS`] の 1 つ。URL の `days=`）。
+    trend_days: i64,
     /// 移りの画面で、札をみな出すか・上に出す段・まだ段を送っていないホイールの量。
     expanded: bool,
     first_row: usize,
@@ -357,6 +363,7 @@ impl App {
             reduced_motion: false,
             styled_motion: None,
             listed: Vec::new(),
+            recorded_since: None,
             answer: None,
             shown: Vec::new(),
             overview: None,
@@ -381,11 +388,10 @@ impl App {
             job: None,
             all_steps: false,
             open: None,
-            trends: None,
+            trends: Vec::new(),
             trends_failure: None,
             trends_asking: false,
-            trends_at: None,
-            trends_retry_at: 0.0,
+            trend_days: DEFAULT_TREND_DAYS,
             expanded: false,
             first_row: 0,
             scrolled: 0.0,
@@ -429,6 +435,8 @@ impl App {
                 }
             }
             self.select(p.run);
+        } else {
+            self.set_trend_days(p.days.unwrap_or(DEFAULT_TREND_DAYS));
         }
         self.chosen_lang = p.lang;
         self.menu = None;
@@ -583,15 +591,21 @@ impl App {
         if self.view == View::Timeline {
             self.timeline_requests(&mut out);
         }
+        // 今の見方の長さの答えが無ければ（見方か日数を替えた後も）、5 分を待たずに読む。
+        let wanted = self.trends_window(now);
+        let waiting = self
+            .trends_failure
+            .as_ref()
+            .is_some_and(|(length, _, at)| *length == wanted.seconds() && self.now_ms < *at);
         if !self.trends_asking
-            && self.now_ms >= self.trends_retry_at
+            && !waiting
             && self
-                .trends_at
-                .is_none_or(|at| self.now_ms - at >= TRENDS_MS)
+                .trends_entry()
+                .is_none_or(|(_, at)| self.now_ms - at >= TRENDS_MS)
         {
             self.trends_asking = true;
             out.push(Request::Trends {
-                window: Window::latest(now, MAX_WINDOW_SECONDS),
+                window: wanted,
                 offset_minutes: (self.offset / 60) as i32,
             });
         }
@@ -645,6 +659,12 @@ impl App {
                 self.repos_asking = false;
                 match read::<ReposAnswer>(status, body) {
                     Ok(answer) => {
+                        self.recorded_since = answer
+                            .repos
+                            .iter()
+                            .filter_map(|r| r.recorded_since)
+                            .map(|t| t.unix_timestamp())
+                            .min();
                         self.listed = answer.repos.into_iter().map(|r| r.name).collect();
                         self.repos_at = Some(self.now_ms);
                     }
@@ -705,19 +725,29 @@ impl App {
                     }
                 }
             }
-            Request::Trends { .. } => {
+            Request::Trends { window, .. } => {
                 self.trends_asking = false;
+                let length = window.seconds();
                 match read::<TrendsAnswer>(status, body) {
                     Ok(answer) => {
-                        self.trends = Some(answer);
-                        self.trends_failure = None;
-                        self.trends_at = Some(self.now_ms);
+                        if self
+                            .trends_failure
+                            .as_ref()
+                            .is_some_and(|(l, ..)| *l == length)
+                        {
+                            self.trends_failure = None;
+                        }
+                        // 残すのは、行の線の 8 日と今の日数の長さだけ（読む間に日数を替えた前の日数の答えは捨てる）。
+                        let seconds = |a: &TrendsAnswer| (a.to - a.from).whole_seconds();
+                        let keep = [MAX_WINDOW_SECONDS, self.trend_days * 86_400];
+                        self.trends
+                            .retain(|(a, _)| seconds(a) != length && keep.contains(&seconds(a)));
+                        if keep.contains(&length) {
+                            self.trends.push((answer, self.now_ms));
+                        }
                     }
                     // 前の答えが在れば、それを出したまま。どちらも 15 秒後に読み直す。
-                    Err(why) => {
-                        self.trends_failure = Some(why);
-                        self.trends_retry_at = self.now_ms + POLL_MS;
-                    }
+                    Err(why) => self.trends_failure = Some((length, why, self.now_ms + POLL_MS)),
                 }
             }
         }
@@ -828,9 +858,55 @@ impl App {
         }
     }
 
-    /// repo ごとの、移りの答えの日の並びの、run の秒の中ほど（帯の画面の行の線。移りの答えが無ければ空）。
+    /// 今の見方で読む移りの期間: 移りの画面では選んだ日数（[`trend_window`]）、帯の画面では行の線のための今に終わる 8 日。
+    fn trends_window(&self, now: i64) -> Window {
+        match self.view {
+            View::Trends => trend_window(now, self.trend_days),
+            View::Timeline => Window::latest(now, MAX_WINDOW_SECONDS),
+        }
+    }
+
+    /// 今の見方の長さの移りの答えと、読めた時刻（日数を替えた後、読むまでは無い）。
+    fn trends_entry(&self) -> Option<(&TrendsAnswer, f64)> {
+        let want = self.trends_window(0).seconds();
+        self.trends
+            .iter()
+            .find(|(a, _)| (a.to - a.from).whole_seconds() == want)
+            .map(|(a, at)| (a, *at))
+    }
+
+    /// 今の見方で出す移りの答え（[`App::trends_entry`]）。
+    fn shown_trends(&self) -> Option<&TrendsAnswer> {
+        self.trends_entry().map(|(a, _)| a)
+    }
+
+    /// 今の見方の長さの移りを読めなかった訳（ほかの長さの訳は出さない）。
+    fn shown_failure(&self) -> Option<&Failure> {
+        let want = self.trends_window(0).seconds();
+        self.trends_failure
+            .as_ref()
+            .filter(|(length, ..)| *length == want)
+            .map(|(_, why, _)| why)
+    }
+
+    /// 移りの画面の日数を替える（読み直しは [`App::requests`] が、答えの長さの違いで出す）。
+    fn set_trend_days(&mut self, days: i64) {
+        if days == self.trend_days {
+            return;
+        }
+        self.trend_days = days;
+        self.first_row = 0;
+        self.scrolled = 0.0;
+    }
+
+    /// 移りの画面の日数。
+    pub fn trend_days(&self) -> i64 {
+        self.trend_days
+    }
+
+    /// repo ごとの、移りの答えの日の並びの、run の秒の中ほど（帯の画面の行の線。8 日の移りの答えが無ければ空）。
     fn lines(&self) -> HashMap<String, Vec<Option<i64>>> {
-        let Some(answer) = &self.trends else {
+        let Some(answer) = self.shown_trends() else {
             return HashMap::new();
         };
         let slots = local_days(
@@ -850,9 +926,12 @@ impl App {
     /// 移りの画面を置く。
     fn place_trends(&self, screen: Rect) -> trends::Placed {
         let lang = self.lang();
-        let failure = self.trends_failure.as_ref().map(|f| f.text(lang));
+        let failure = self.shown_failure().map(|f| f.text(lang));
         let input = trends::Input {
-            answer: self.trends.as_ref(),
+            answer: self.shown_trends(),
+            days: self.trend_days,
+            since: self.recorded_since,
+            offset: self.offset,
             chips: self.chips(),
             lang,
             expanded: self.expanded,
@@ -864,7 +943,7 @@ impl App {
 
     /// 移りの画面の点（答えの `days` の番号）の日を窓にして、その repo に絞った帯の画面へ。
     fn open_day(&mut self, k: usize) {
-        let Some(answer) = &self.trends else {
+        let Some(answer) = self.shown_trends() else {
             return;
         };
         let Some(day) = answer.days.get(k) else {
@@ -929,7 +1008,7 @@ impl App {
                 }
             }
         }
-        // 幅の札（帯の画面だけ。移りの画面では置かない）。
+        // 幅の札（帯の画面では窓の長さ、移りの画面では日数）。
         for (k, (_, seconds)) in SPANS.into_iter().enumerate() {
             if bar.spans[k] == Rect::NOTHING {
                 continue;
@@ -942,7 +1021,10 @@ impl App {
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if span.clicked() {
-                self.set_span(seconds);
+                match self.view {
+                    View::Timeline => self.set_span(seconds),
+                    View::Trends => self.set_trend_days(TREND_DAYS[k]),
+                }
                 self.menu = None;
             }
         }
@@ -1039,7 +1121,7 @@ impl App {
 
     /// 絞りの一覧の選び: 初めに「すべて」、後ろに名の順（結果は決まった順）。数は、帯の画面では、窓に始まった run のうち、
     /// ほかの絞りに合う物（repo を絞っている間は、ほかの repo の行を読んでいないので、repo の数を出さない）。移りの画面では、
-    /// 8 日の試みの数（repo と workflow の、ほかの絞りに合う物）。
+    /// 選んだ日数の試みの数（repo と workflow の、ほかの絞りに合う物）。
     pub fn choices(&self, chip: Chip) -> Vec<Choice> {
         let lang = self.lang();
         let mut out = vec![Choice {
@@ -1126,7 +1208,7 @@ impl App {
                 }
             }
             View::Trends => {
-                let days = self.trends.as_ref().map_or(&[][..], |a| a.days.as_slice());
+                let days = self.shown_trends().map_or(&[][..], |a| a.days.as_slice());
                 let mut by: HashMap<&str, usize> = HashMap::new();
                 for d in days {
                     let (key, ok) = match chip {
@@ -1168,7 +1250,7 @@ impl App {
         if let Some(answer) = &self.answer {
             names.extend(answer.runs.iter().map(|r| r.repo.clone()));
         }
-        if let Some(trends) = &self.trends {
+        if let Some(trends) = self.shown_trends() {
             names.extend(trends.summaries.iter().map(|s| s.repo.clone()));
         }
         names.extend(self.repo.clone());
@@ -1177,7 +1259,7 @@ impl App {
 
     /// 移りの答えの workflow（repo を絞っていれば、その repo の物）と、絞った workflow。
     fn trend_workflows(&self) -> BTreeSet<String> {
-        let mut names: BTreeSet<String> = self.trends.as_ref().map_or_else(BTreeSet::new, |t| {
+        let mut names: BTreeSet<String> = self.shown_trends().map_or_else(BTreeSet::new, |t| {
             t.summaries
                 .iter()
                 .filter(|s| self.repo.as_ref().is_none_or(|r| &s.repo == r))
@@ -1346,7 +1428,7 @@ impl App {
         if after != before {
             return None;
         }
-        if let Some(day) = hovered.and_then(|k| self.trends.as_ref()?.days.get(k)) {
+        if let Some(day) = hovered.and_then(|k| self.shown_trends()?.days.get(k)) {
             let day = day.clone();
             let lang = self.lang();
             grid.on_hover_ui_at_pointer(|ui| day_tooltip(ui, &day, lang));
@@ -1617,6 +1699,7 @@ impl App {
             result: self.filters.result,
             window: (!self.live).then_some((self.window.from, self.window.to)),
             span: self.live.then_some(self.window.seconds()),
+            days: Some(self.trend_days),
             run: self.selected,
             lang: self.chosen_lang,
         })
@@ -1631,7 +1714,10 @@ impl App {
     pub fn status(&self) -> Status {
         let shown = match self.view {
             View::Timeline => (self.answer.is_some(), self.failure.is_some()),
-            View::Trends => (self.trends.is_some(), self.trends_failure.is_some()),
+            View::Trends => (
+                self.shown_trends().is_some(),
+                self.shown_failure().is_some(),
+            ),
         };
         let state = match shown {
             (true, false) => "ready",

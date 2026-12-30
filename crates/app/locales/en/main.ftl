@@ -19,6 +19,7 @@ timeline-period = { $repos } { $repos ->
        *[other] repos
     } · { $from }–{ $to } ({ $offset })
 with-truncated = { $text } · cut at the row limit (the latest part is missing)
+with-since = { $text } · records from { $day }
 stale = Not refreshed (last read at { $time })
 
 ## Window length
@@ -97,11 +98,11 @@ day-tooltip-open = Click to open this day in the timeline
 trends-period = { $repos } { $repos ->
         [one] repo
        *[other] repos
-    } · 8 days ({ $from }–{ $to } · { $offset })
-trends-period-empty = 8 days
-trends-none = No runs finished in these 8 days
-trends-none-repo = No runs of this repo finished in these 8 days
-trends-none-workflow = No runs of this workflow finished in these 8 days
+    } · { $days } days ({ $from }–{ $to } · { $offset })
+trends-period-empty = { $days } days
+trends-none = No runs finished in these { $days } days
+trends-none-repo = No runs of this repo finished in these { $days } days
+trends-none-workflow = No runs of this workflow finished in these { $days } days
 trends-legend = line = daily median run time · band = up to the slowest 10% (p90) · hollow dot = fewer than 5 runs that day · dotted = median wait · × = failed
 cards-less = Back to the top { $n } ▴
 cards-more = { $n } more ▾

@@ -14,6 +14,10 @@
 //!
 //! 画面（移りの画面と、帯の画面の repo の行の線）が使う計算も、ここに置く:
 //! - [`local_days`]: 期間の、その地の日の並び（図の横の目盛り）。[`day_bounds`]: その地の日の 00:00〜24:00。
+//! - [`trend_window`]: 日数の札（[`TREND_DAYS`]）の、今に終わる期間。8 日を越える期間の終わりは 5 分の境に切る
+//!   （server の長い推移の控えに当たるように）。
+//!
+//! 行をみな持たずに、頁を読むたびにまとめる時は [`TrendsBuilder`] を使う（[`trends`] は、その短い書き方）。
 //! - [`busiest`]: (repo, workflow) を、期間の試みの数の多い順に。
 //! - [`repo_days`]: repo ごとの、日の run の秒の中ほど（workflow をまとめる。[`weighted_median`]）。
 //! - [`change_text`]: 変わり（%）の字（`▲ +12.3 %`・`▼ −8.0 %`・`—`）。[`nice_ceiling`]: 図の縦の上の端。
@@ -22,12 +26,39 @@ use std::collections::BTreeMap;
 use time::{Date, Month, OffsetDateTime, UtcOffset};
 
 use crate::api::{RunRow, TrendDay, TrendSummary};
+use crate::timeline::{MAX_WINDOW_SECONDS, Window};
 
 /// 変わり（%）を出すのに要る、その日の試みの数。
 pub const MIN_RUNS_FOR_CHANGE: u32 = 5;
 
 /// 日の境のずれ（UTC から東への分）の限り（UTC−14:00〜UTC+14:00）。
 pub const MAX_OFFSET_MINUTES: i32 = 14 * 60;
+
+/// 推移の日数の札（URL の `days=` の値）と、既定（`days=` が無い時）と、上限（server が受ける長さ）。
+pub const TREND_DAYS: [i64; 4] = [7, 14, 30, 90];
+pub const DEFAULT_TREND_DAYS: i64 = 7;
+pub const MAX_TREND_DAYS: i64 = 90;
+
+/// 8 日を越える推移の期間の終わりを切る境（秒）。
+pub const LONG_TREND_STEP: i64 = 300;
+
+/// その地の日の並びの上限（90 日の期間は、両端の欠けた日を含めて 91 日）。
+pub const MAX_LOCAL_DAYS: usize = MAX_TREND_DAYS as usize + 2;
+
+/// 今（`now`。UNIX の秒）に終わる `days` 日の推移の期間。8 日まで（帯の画面の窓の上限まで）は、今を分で切り捨てた時に終わる
+/// （[`Window::latest`]。8 日の帯の行と同じ控えに当たる）。8 日を越えれば、今を [`LONG_TREND_STEP`] 秒の境に切り捨てた時に
+/// 終わる。`days` は 1〜[`MAX_TREND_DAYS`] に収める。
+pub fn trend_window(now: i64, days: i64) -> Window {
+    let seconds = days.clamp(1, MAX_TREND_DAYS) * 86_400;
+    if seconds <= MAX_WINDOW_SECONDS {
+        return Window::latest(now, seconds);
+    }
+    let to = now.div_euclid(LONG_TREND_STEP) * LONG_TREND_STEP;
+    Window {
+        from: to - seconds,
+        to,
+    }
+}
 
 /// 最も近い順位の `p` % の値。`sorted` は小さい順。空なら無い。`p` は 1〜100。
 pub fn nearest_rank(sorted: &[i64], p: u32) -> Option<i64> {
@@ -64,22 +95,48 @@ pub fn trends(
     to: OffsetDateTime,
     offset_minutes: i32,
 ) -> (Vec<TrendDay>, Vec<TrendSummary>) {
-    let minutes = offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
-    let offset = UtcOffset::from_whole_seconds(minutes * 60).unwrap_or(UtcOffset::UTC);
-    // 鍵の並び（repo・workflow・日）が、答えの並び。日は `YYYY-MM-DD` の字なので、字の順が日の順。
-    let mut buckets: BTreeMap<(String, String, String), Bucket> = BTreeMap::new();
+    let mut builder = TrendsBuilder::new(from, to, offset_minutes);
     for row in rows {
-        if row.queued_at < from || row.queued_at >= to {
-            continue;
+        builder.add(row);
+    }
+    builder.finish()
+}
+
+/// 行を 1 つずつ受けて、(repo, workflow, 日) ごとに秒だけを残す物（行そのものは持たない。[`trends`] と同じ答え）。
+pub struct TrendsBuilder {
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+    offset: UtcOffset,
+    // 鍵の並び（repo・workflow・日）が、答えの並び。日は `YYYY-MM-DD` の字なので、字の順が日の順。
+    buckets: BTreeMap<(String, String, String), Bucket>,
+}
+
+impl TrendsBuilder {
+    /// `offset_minutes` は [`MAX_OFFSET_MINUTES`] の内（外なら、限りに寄せる）。
+    pub fn new(from: OffsetDateTime, to: OffsetDateTime, offset_minutes: i32) -> Self {
+        let minutes = offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
+        Self {
+            from,
+            to,
+            offset: UtcOffset::from_whole_seconds(minutes * 60).unwrap_or(UtcOffset::UTC),
+            buckets: BTreeMap::new(),
+        }
+    }
+
+    /// 行を 1 つ数える（期間の外に始まった・走っている・日を決められない試みは数えない）。
+    pub fn add(&mut self, row: &RunRow) {
+        if row.queued_at < self.from || row.queued_at >= self.to {
+            return;
         }
         let Some(duration) = row.duration_seconds else {
-            continue;
+            return;
         };
         // 移した日が時刻の範囲を出る行（9999 年の末など）は、日を決められないので数えない。
-        let Some(day) = day_of(row.queued_at, offset) else {
-            continue;
+        let Some(day) = day_of(row.queued_at, self.offset) else {
+            return;
         };
-        let bucket = buckets
+        let bucket = self
+            .buckets
             .entry((row.repo.clone(), row.workflow.clone(), day))
             .or_default();
         bucket.durations.push(duration);
@@ -91,6 +148,16 @@ pub fn trends(
             bucket.failures += 1;
         }
     }
+
+    /// (repo, workflow, 日) ごとの数と、(repo, workflow) ごとのまとめ。
+    pub fn finish(self) -> (Vec<TrendDay>, Vec<TrendSummary>) {
+        finish(self.buckets)
+    }
+}
+
+fn finish(
+    buckets: BTreeMap<(String, String, String), Bucket>,
+) -> (Vec<TrendDay>, Vec<TrendSummary>) {
     let days: Vec<TrendDay> = buckets
         .into_iter()
         .map(|((repo, workflow, day), mut bucket)| {
@@ -171,7 +238,8 @@ fn percent(old: i64, new: i64) -> Option<f64> {
 }
 
 /// 期間（`from` 以後、`to` より前。UNIX の秒）の、その地の日（UTC から東へ `offset_minutes` 分）の並び: `from` の日から、
-/// `to` の 1 秒前の日まで（8 日の期間は、ふつう両端の欠けた日を含めて 9 日）。多くとも 32 日。時刻が範囲を出れば、そこで止める。
+/// `to` の 1 秒前の日まで（8 日の期間は、ふつう両端の欠けた日を含めて 9 日）。多くとも [`MAX_LOCAL_DAYS`] 日。時刻が範囲を
+/// 出れば、そこで止める。
 pub fn local_days(from: i64, to: i64, offset_minutes: i32) -> Vec<String> {
     let minutes = offset_minutes.clamp(-MAX_OFFSET_MINUTES, MAX_OFFSET_MINUTES);
     let Ok(offset) = UtcOffset::from_whole_seconds(minutes * 60) else {
@@ -188,7 +256,7 @@ pub fn local_days(from: i64, to: i64, offset_minutes: i32) -> Vec<String> {
     };
     let mut out = Vec::new();
     let mut date = first;
-    while date <= last && out.len() < 32 {
+    while date <= last && out.len() < MAX_LOCAL_DAYS {
         out.push(date_text(date));
         let Some(next) = date.next_day() else {
             break;
@@ -686,6 +754,68 @@ mod tests {
         );
         assert_eq!(days, vec!["2026-11-30", "2026-12-01"]);
         assert!(local_days(i64::MAX - 10, i64::MAX, 0).is_empty());
+    }
+
+    #[test]
+    fn 長い期間の日の並びは_91_日まで出す() {
+        let to = datetime!(2026-12-17 07:00 UTC).unix_timestamp();
+        let days = local_days(to - 90 * 86_400, to, 540);
+        assert_eq!(days.len(), 91);
+        assert_eq!(days[90], "2026-12-17");
+        assert_eq!(local_days(to - 400 * 86_400, to, 0).len(), MAX_LOCAL_DAYS);
+    }
+
+    #[test]
+    fn 推移の期間は_8_日までは分の境_越えれば_5_分の境に終わる() {
+        let now = datetime!(2026-12-17 07:04:30 UTC).unix_timestamp();
+        let minute = datetime!(2026-12-17 07:04 UTC).unix_timestamp();
+        let five = datetime!(2026-12-17 07:00 UTC).unix_timestamp();
+        assert_eq!(
+            trend_window(now, 7),
+            Window {
+                from: minute - 7 * 86_400,
+                to: minute
+            }
+        );
+        assert_eq!(trend_window(now, 8).seconds(), 8 * 86_400);
+        for days in [14, 30, 90] {
+            assert_eq!(
+                trend_window(now, days),
+                Window {
+                    from: five - days * 86_400,
+                    to: five
+                }
+            );
+        }
+        // 上限より長い日数は、上限に収める。
+        assert_eq!(trend_window(now, 400).seconds(), 90 * 86_400);
+    }
+
+    #[test]
+    fn 行を_1_つずつ受けても_まとめて受けた時と同じ() {
+        let from = datetime!(2026-12-10 00:00 UTC);
+        let to = datetime!(2026-12-17 00:00 UTC);
+        let rows: Vec<RunRow> = (0..40)
+            .map(|k| {
+                row(
+                    if k % 3 == 0 { "example/a" } else { "example/b" },
+                    ".github/workflows/ci.yml",
+                    from + Duration::hours(k * 4),
+                    k % 5,
+                    Some(60 + k * 7),
+                    Some(if k % 7 == 0 { "failure" } else { "success" }),
+                )
+            })
+            .collect();
+        let mut builder = TrendsBuilder::new(from, to, 540);
+        for r in &rows {
+            builder.add(r);
+        }
+        let (days, summaries) = builder.finish();
+        assert!(!days.is_empty());
+        let (want_days, want_summaries) = trends(&rows, from, to, 540);
+        assert_eq!(days, want_days);
+        assert_eq!(summaries, want_summaries);
     }
 
     #[test]

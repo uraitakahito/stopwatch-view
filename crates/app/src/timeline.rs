@@ -4,8 +4,9 @@
 //!
 //! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（タイムライン／推移。押して替える）・期間の字・絞りの札（repo・workflow・
 //!   結果。押すと一覧を開く。絞っていれば、その値と「すべて」（押すと外す））・右の端に言葉の札（日本語 / English）。
-//! - 幅の札（帯の画面だけ。[`SPANS`]）: 1 時間・6 時間・1 日・7 日。絞りの札の左に置き、期間の字に届く狭い画面では、2 段目
-//!   （期間の字の下）に小さく置く。今に付いて動く窓の長さと同じ札に下線。読めていない時の字は、2 段目の札の右に寄せる。
+//! - 幅の札（[`span_chips`]。帯の画面では窓の長さの [`SPANS`]: 1 時間・6 時間・1 日・7 日。推移の画面では日数）: 絞りの札の左に
+//!   置き、いちばん長い形の期間の字（帯の画面は日をまたぐ窓の物）に届く画面では、2 段目（期間の字の下）に小さく置く（窓の長さを
+//!   替えても段は替わらない）。今に付いて動く窓の長さと同じ札に下線。読めていない時の字は、2 段目の札の右に寄せる。
 //! - 字はみな、言葉（[`Input::lang`]）の file から引く（[`crate::i18n`]）。
 //! - 4 つの数の板: 窓の run の数・待ちの遅い 1 割（p90）・いちばん長い待ち（と、長い待ちの本数。押すと順に窓を寄せる）・落ちた数。
 //! - 帯の板: repo ごとに 1 行。左に名と本数、右に段を重ねた帯。上と下に時刻の字、板の上・帯の下に時の線。
@@ -213,7 +214,7 @@ pub struct Bar {
     pub clear: [Option<Rect>; 3],
     /// 言葉の札（押すと、もう一方の言葉へ）。
     pub lang: Rect,
-    /// 幅の札（[`SPANS`] の順。帯の画面だけ。移りの画面では [`Rect::NOTHING`]）。
+    /// 幅の札（帯の画面では [`SPANS`] の順の窓の長さ、移りの画面では日数の札）。
     pub spans: [Rect; 4],
 }
 
@@ -396,19 +397,29 @@ pub(crate) fn top_bar(
     bar
 }
 
-/// 幅の札を置き（[`Bar::spans`]）、2 段目の読めていない字の x（画面の左からの点）を返す。札は絞りの札の左に右へ寄せて
-/// 並べ、期間の字（`period_end` まで）に届くなら、2 段目（期間の字の下）に小さく並べる。
-fn span_chips(out: &mut Layout, input: &Input<'_>, screen: Rect, period_end: f32) -> f32 {
+/// 幅の札を置き（[`Bar::spans`]）、読めていない字の左の真ん中（画面の左上からの点）を返す。札は `seconds` の長さの字
+/// （[`span_text`]）で、絞りの札の左に右へ寄せて並べ、期間の字のいちばん長い形（`period_end` まで。呼ぶ側が測る）に届くなら、
+/// 2 段目（期間の字の下）に小さく並べる。`on` と同じ長さの札に下線を引く。帯の画面（窓の長さ）と移りの画面（日数）が使う。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn span_chips(
+    scene: &mut Scene,
+    texts: &mut Vec<Text>,
+    bar: &mut Bar,
+    screen: Rect,
+    period_end: f32,
+    seconds: [i64; 4],
+    on: Option<i64>,
+    lang: Lang,
+) -> (f32, f32) {
     let o = screen.min;
-    let lang = input.lang;
-    let labels = SPANS.map(|(_, seconds)| span_text(seconds, lang));
+    let labels = seconds.map(|s| span_text(s, lang));
     let full: Vec<f32> = labels
         .iter()
         .map(|l| estimate_width(l, 12.0) + 24.0)
         .collect();
     let gap = 4.0;
     let total = full.iter().sum::<f32>() + gap * (full.len() - 1) as f32;
-    let right = out.bar.chips[0].min.x - o.x - 12.0;
+    let right = bar.chips[0].min.x - o.x - 12.0;
     let first_row = right - total >= period_end + 16.0;
     let (mut x, y, h, size) = if first_row {
         (right - total, 20.0, 30.0, 12.0)
@@ -422,31 +433,36 @@ fn span_chips(out: &mut Layout, input: &Input<'_>, screen: Rect, period_end: f32
             estimate_width(&label, size) + 16.0
         };
         let rect = Rect::from_min_size(pos2(o.x + x, o.y + y), vec2(w, h));
-        out.scene.panels.push(Panel {
+        scene.panels.push(Panel {
             rect,
             round: h / 2.0,
         });
-        let on = input.live_span == Some(SPANS[k].1);
-        if on {
+        let chosen = on == Some(seconds[k]);
+        if chosen {
             let line = Rect::from_min_size(
                 pos2(rect.min.x + 8.0, rect.max.y - 4.0),
                 vec2(w - 16.0, 2.0),
             );
-            out.scene
+            scene
                 .instances
                 .push(Instance::shape(Kind::Bar, line, 1.0, theme::RUN, 1.0, 1.6));
         }
-        out.texts.push(text(
+        texts.push(text(
             rect.center(),
             Align2::CENTER_CENTER,
             label,
             size,
-            if on { theme::FG } else { theme::MUTE },
+            if chosen { theme::FG } else { theme::MUTE },
         ));
-        out.bar.spans[k] = rect;
+        bar.spans[k] = rect;
         x += w + gap;
     }
-    if first_row { 420.0 } else { x + 8.0 }
+    // 1 段目なら、字は期間の字の下。2 段目なら、札の右に札の真ん中の高さで。
+    if first_row {
+        (420.0, 58.0)
+    } else {
+        (x + 8.0, y + h / 2.0)
+    }
 }
 
 /// 色（gamma の値）の、取り消しの灰色。
@@ -581,22 +597,28 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
     let to_text = if local_from.get(..5) == local_to.get(..5) {
         local_to.get(6..).unwrap_or_default().to_owned()
     } else {
-        local_to
+        local_to.clone()
     };
     let lang = input.lang;
-    let mut period = lang.f(
-        "timeline-period",
-        &[
-            ("repos", input.repos.len().into()),
-            ("from", local_from.into()),
-            ("to", to_text.into()),
-            ("offset", offset_text(input.offset).into()),
-        ],
-    );
-    if input.truncated {
-        period = lang.f("with-truncated", &[("text", period.into())]);
-    }
-    let period_end = 420.0 + estimate_width(&period, 13.0);
+    let period_text = |to: &str| {
+        let period = lang.f(
+            "timeline-period",
+            &[
+                ("repos", input.repos.len().into()),
+                ("from", local_from.clone().into()),
+                ("to", to.to_owned().into()),
+                ("offset", offset_text(input.offset).into()),
+            ],
+        );
+        if input.truncated {
+            lang.f("with-truncated", &[("text", period.into())])
+        } else {
+            period
+        }
+    };
+    let period = period_text(&to_text);
+    // 幅の札の段は、日をまたぐ形（いちばん長い形）の期間の字で判じる（窓の長さを替えても、札が段を移らない）。
+    let period_end = 420.0 + estimate_width(&period_text(&local_to), 13.0);
     out.bar = top_bar(
         &mut out.scene,
         &mut out.texts,
@@ -606,10 +628,19 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         input.chips,
         lang,
     );
-    let stale_x = span_chips(&mut out, input, screen, period_end);
+    let stale_at = span_chips(
+        &mut out.scene,
+        &mut out.texts,
+        &mut out.bar,
+        screen,
+        period_end,
+        SPANS.map(|(_, s)| s),
+        input.live_span,
+        lang,
+    );
     if let Some(at_seconds) = input.stale_since {
         out.texts.push(text(
-            at(stale_x, 58.0),
+            at(stale_at.0, stale_at.1),
             Align2::LEFT_CENTER,
             stale_text(at_seconds, input.offset, lang),
             11.0,
