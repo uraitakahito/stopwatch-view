@@ -71,6 +71,8 @@ jobs:
       - run: ci/test-check-wording.sh
       # PR が文書だけを変えたかの判じ（ci/docs-only.sh。job changes が使う）の試験。
       - run: ci/test-docs-only.sh
+      # 本の作りの検査（ci/docs-build.sh。docs.yml が使う）の試験。偽の mdbook で、ERROR・WARN の行と exit を見る。
+      - run: ci/test-docs-build.sh
       # image の取りのやり直し（ci/pull-image.sh）の試験。偽の docker で、途中で落ちる・止まる・在らない、を見る。
       - run: ci/test-pull-image.sh
       # release の tag と版・CHANGELOG.md の節の突き合わせ（ci/check-release-version.sh。release の workflow が使う）の試験。
