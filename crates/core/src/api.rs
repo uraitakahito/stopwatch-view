@@ -50,7 +50,8 @@ pub struct RepoItem {
     pub name: String,
     /// `/` の前。
     pub owner: String,
-    /// 測り始めた時。測っていない repo（記録が残っているだけ）では無い。
+    /// 残す run の始まりの境（上流が repo を足した時を置き、初めの一覧が済むとその 1 日前に戻す）。測っていない repo（記録が
+    /// 残っているだけ）では無い。
     #[serde(with = "time::serde::rfc3339::option")]
     pub recorded_since: Option<OffsetDateTime>,
     /// 測っている repo か（収集の一覧に在るか）。

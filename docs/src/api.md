@@ -21,7 +21,7 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 ## `GET /api/repos`
 
-`repos` は、記録のある repo を名の順に並べた物です。repo ごとに、名（`name`。`<owner>/<name>`）・`owner`・測り始めた時（`recordedSince`）・測っている repo か（`collected`）・最後に run の一覧を取った時（`listedAt`）・次に取得する時（`nextAt`）・続けて取れなかった数（`failures`）・その訳（`error`）を返します。
+`repos` は、記録のある repo を名の順に並べた物です。repo ごとに、名（`name`。`<owner>/<name>`）・`owner`・残す run の始まりの境（`recordedSince`。これより後に始まった run を残す。actions-stopwatch は、repo を足した時を置き、初めの一覧が済むとその 1 日前に戻す）・測っている repo か（`collected`）・最後に run の一覧を取った時（`listedAt`）・次に取得する時（`nextAt`）・続けて取れなかった数（`failures`）・その訳（`error`）を返します。
 
 `collector` は収集の今です: `state`（`running`・`waiting`・`stopped`）・`ok`（`state` が `running` で、取れなかった repo が 1 つも無いか）・`since`・`reason`（待っている・止まっている訳）・`heartbeatAt`（最後に動いていた時）・`resumesAt`（取得を再開する時）。actions-stopwatch は、取得の間隔を答えに持たないので、返しません（`nextAt` で次に取得する時が分かります）。
 
