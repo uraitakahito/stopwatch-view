@@ -2,7 +2,9 @@
 //! 字（[`Text`]）と、押す所を作る純な関数（[`place`]）。日の並び・並べる順・変わりの字・縦の上の端は芯
 //! （[`stopwatch_view_core::trends`]）に在る。
 //!
-//! - 上の段: 帯の画面と同じ（[`top_bar`]。移りの札に下線）。期間の字は、repo の数と 8 日の初めと終わりの日。
+//! - 上の段: 帯の画面と同じ（[`top_bar`]。移りの札に下線）。期間の字は、repo の数と日数（[`Input::days`]）と初めと終わりの日
+//!   （記録の初めが期間の初めより後なら「記録は MM-DD から」も）。幅の札の代わりに日数の札（7・14・30・90 日。[`span_chips`]）。
+//! - 図の下の日の刻みは日ごと（31 日より多い期間は、終わりの日から 7 日ごと）。
 //! - (repo, workflow) ごとにガラスの札 1 枚。期間の試みの数の多い順に、既定は上から [`TOP_CARDS`] 枚（幅が [`LAPTOP`] 点より
 //!   広ければ 3 列、以下なら 2 列）。下の「ほか N 個 ▾」で、みなを出す。入りきらない段は、ホイールで 1 段ずつ送る。
 //! - 札: repo の名（小さく）と workflow の file の名、大きな数（終わりの日の run の秒の中ほど）、その下に初めの日からの変わり
@@ -15,15 +17,16 @@ use std::collections::{BTreeSet, HashMap};
 
 use egui::{Align2, Pos2, Rect, pos2, vec2};
 use stopwatch_view_core::api::{TrendDay, TrendSummary, TrendsAnswer};
+use stopwatch_view_core::timeline::estimate_width;
 use stopwatch_view_core::trends::{
-    MIN_RUNS_FOR_CHANGE, busiest, change_text, local_days, nice_ceiling,
+    MIN_RUNS_FOR_CHANGE, TREND_DAYS, busiest, change_text, local_days, nice_ceiling,
 };
 
 use crate::View;
 use crate::i18n::Lang;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
-use crate::timeline::{Bar, Chips, LAPTOP, Text, offset_text, text, top_bar};
+use crate::timeline::{Bar, Chips, LAPTOP, Text, offset_text, span_chips, stamp, text, top_bar};
 
 /// 既定で出す札の数（3 列なら 3 段）。
 pub const TOP_CARDS: usize = 9;
@@ -42,7 +45,12 @@ const CHANGE_COLOR: f64 = 10.0;
 /// 画面に描く物の入力。
 #[derive(Clone, Copy, Debug)]
 pub struct Input<'a> {
+    /// 移りの答え（[`Input::days`] の期間の物だけ。読み直している間は無い）。
     pub answer: Option<&'a TrendsAnswer>,
+    /// 日数（日数の札の下線と、期間の字）。
+    pub days: i64,
+    /// 記録のいちばん早い初め（UNIX の秒）。期間の初めより後なら、期間の字に「記録は MM-DD から」を足す。
+    pub since: Option<i64>,
     /// 絞り（札は repo と workflow で絞る。結果は上の段の札に出すだけ）。
     pub chips: Chips<'a>,
     /// 字の言葉。
@@ -94,6 +102,15 @@ impl Placed {
     }
 }
 
+/// 図の下の日の刻みを置く日（期間の日の並びの番号）: 31 日までは日ごと、より多ければ終わりの日から 7 日ごと（90 日の期間
+/// でも 13 本ほど）。
+pub fn ticks(n: usize) -> Vec<usize> {
+    let every = if n > 31 { 7 } else { 1 };
+    (0..n)
+        .filter(|s| (n - 1 - s).is_multiple_of(every))
+        .collect()
+}
+
 /// 列の数: 幅が [`LAPTOP`] 点より広ければ 3、以下なら 2。
 pub fn columns(width: f32) -> usize {
     if width > LAPTOP { 3 } else { 2 }
@@ -136,6 +153,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
                 "trends-period",
                 &[
                     ("repos", repos.len().into()),
+                    ("days", input.days.into()),
                     ("from", short(slots.first()).into()),
                     ("to", short(slots.last()).into()),
                     (
@@ -145,18 +163,39 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
                 ],
             )
         }
-        None => lang.t("trends-period-empty"),
+        None => lang.f("trends-period-empty", &[("days", input.days.into())]),
     };
+    if let (Some(a), Some(since)) = (input.answer, input.since)
+        && since > a.from.unix_timestamp()
+    {
+        let day = stamp(since, i64::from(a.offset_minutes) * 60);
+        let day = day.get(..5).unwrap_or_default().to_owned();
+        period = lang.f(
+            "with-since",
+            &[("text", period.into()), ("day", day.into())],
+        );
+    }
     if input.answer.is_some_and(|a| a.truncated) {
         period = lang.f("with-truncated", &[("text", period.into())]);
     }
-    let bar = top_bar(
+    let period_end = 420.0 + estimate_width(&period, 13.0);
+    let mut bar = top_bar(
         &mut scene,
         &mut texts,
         screen,
         View::Trends,
         period,
         input.chips,
+        lang,
+    );
+    span_chips(
+        &mut scene,
+        &mut texts,
+        &mut bar,
+        screen,
+        period_end,
+        TREND_DAYS.map(|d| d * 86_400),
+        Some(input.days * 86_400),
         lang,
     );
 
@@ -225,7 +264,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
                     (Some(_), None) => "trends-none-repo",
                     (None, None) => "trends-none",
                 };
-                (lang.t(key), theme::MUTE)
+                (lang.f(key, &[("days", input.days.into())]), theme::MUTE)
             }
         };
         texts.push(text(
@@ -400,7 +439,7 @@ fn card(
         }
     };
     // 日の目盛り（下の線の上の小さな刻み）と、初めと終わりの日の字。
-    for slot in 0..n {
+    for slot in ticks(n) {
         let x = x_of(slot);
         scene.instances.push(Instance::segment(
             pos2(x, chart.max.y + 2.0),

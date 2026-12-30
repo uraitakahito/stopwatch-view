@@ -1,8 +1,10 @@
-//! URL の `#` の引数（`view=timeline&repo=&workflow=&result=&from=&to=&span=&run=&lang=`）を読む・書く純な関数。
+//! URL の `#` の引数（`view=timeline&repo=&workflow=&result=&from=&to=&span=&run=&lang=`。移りの画面は `days=` も）を読む・書く
+//! 純な関数。
 //!
 //! - [`parse`] は読む。読めない値（形の違う repo・workflow、知らない結果・言葉、読めない時刻、`from` が `to` より後）は、無い物と見る。
 //! - [`format`] は書く。移りの画面では、窓（`from`・`to`）・幅（`span`）・`run` を書かない。窓が無ければ（今に付いて動く窓）、`from`・`to` を
-//!   書かず、幅が既定の 6 時間でなければ `span` を書く（窓が在れば `span` は書かない。読む時も `from`・`to` が先）。
+//!   書かず、幅が既定の 6 時間でなければ `span` を書く（窓が在れば `span` は書かない。読む時も `from`・`to` が先）。移りの画面
+//!   だけ、日数が既定の 7 日でなければ `days` を書く（帯の画面では書かない）。
 //! - 値は、英数字と `-`・`.`・`_`・`~`・`/`・`:` のほかを、UTF-8 の byte ごとに `%XX` にして書き（[`encode`]）、読む時に戻す
 //!   （[`decode`]。戻せない値は無い物と見る）。だから workflow の path に空白・`&`・`+`・日本語などが在っても、書いて読むと同じ。
 //! - [`pushes`] は、書き替える時に、戻るの履歴を増やすか（見方・絞り・幅・run・言葉が替わった時。窓だけが替わった時は増やさない）。
@@ -10,6 +12,7 @@
 use stopwatch_view_core::timeline::{
     DEFAULT_WINDOW_SECONDS, parse_rfc3339, rfc3339, span_code, span_seconds,
 };
+use stopwatch_view_core::trends::{DEFAULT_TREND_DAYS, TREND_DAYS};
 
 use crate::View;
 use crate::filter::{Outcome, workflow_name};
@@ -28,6 +31,8 @@ pub struct Params {
     /// 今に付いて動く窓の長さ（秒。幅の札の長さ [`stopwatch_view_core::timeline::SPANS`] のうち、既定の 6 時間でない物だけ）。
     /// 窓が在る時は見ない。
     pub span: Option<i64>,
+    /// 移りの画面の日数（[`TREND_DAYS`] のうち、既定の 7 日でない物だけ）。
+    pub days: Option<i64>,
     pub run: Option<i64>,
     pub lang: Option<Lang>,
 }
@@ -95,6 +100,12 @@ pub fn parse(hash: &str) -> Params {
             "to" => to = parse_rfc3339(value),
             // 既定の 6 時間は、書かない時と同じ（無い）と読む。
             "span" => p.span = span_seconds(value).filter(|s| *s != DEFAULT_WINDOW_SECONDS),
+            // 既定の 7 日は、書かない時と同じ（無い）と読む。
+            "days" => {
+                p.days = value.parse::<i64>().ok().filter(|d| {
+                    TREND_DAYS.contains(d) && *d != DEFAULT_TREND_DAYS && d.to_string() == value
+                });
+            }
             "run" => p.run = value.parse().ok(),
             "lang" => p.lang = Lang::parse(value),
             _ => {}
@@ -141,6 +152,11 @@ pub fn format(p: &Params) -> String {
         if let Some(run) = p.run {
             put("run", &run.to_string());
         }
+    } else if let Some(days) = p
+        .days
+        .filter(|d| TREND_DAYS.contains(d) && *d != DEFAULT_TREND_DAYS)
+    {
+        put("days", &days.to_string());
     }
     if let Some(lang) = p.lang {
         put("lang", lang.code());
@@ -172,6 +188,7 @@ mod tests {
             result: Some(Outcome::Failure),
             window: Some((FROM, FROM + 3600)),
             span: None,
+            days: None,
             run: Some(42),
             lang: Some(Lang::En),
         };
@@ -194,6 +211,43 @@ mod tests {
             assert_eq!(parse(&format(&p)), p);
         }
         assert_eq!(format(&Params::default()), "#view=timeline");
+    }
+
+    #[test]
+    fn 日数は札の日数だけを_移りの画面で書く() {
+        for days in [14, 30, 90] {
+            let p = Params {
+                view: View::Trends,
+                days: Some(days),
+                ..Params::default()
+            };
+            let hash = format(&p);
+            assert_eq!(hash, format!("#view=trends&days={days}"));
+            assert_eq!(parse(&hash), p);
+        }
+        // 既定の 7 日は書かない。帯の画面では書かない。
+        let week = Params {
+            view: View::Trends,
+            days: Some(7),
+            ..Params::default()
+        };
+        assert_eq!(format(&week), "#view=trends");
+        assert_eq!(parse("#view=trends&days=7").days, None);
+        let timeline = Params {
+            days: Some(30),
+            ..Params::default()
+        };
+        assert_eq!(format(&timeline), "#view=timeline");
+        // 札に無い日数・字は読まない。
+        for bad in ["8", "31", "+30", "030", "30d", ""] {
+            assert_eq!(
+                parse(&format!("#view=trends&days={bad}")).days,
+                None,
+                "{bad}"
+            );
+        }
+        // 日数が替われば履歴を増やす。
+        assert!(pushes("#view=trends", "#view=trends&days=30"));
     }
 
     #[test]

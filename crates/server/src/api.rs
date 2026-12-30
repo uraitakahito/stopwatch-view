@@ -5,11 +5,14 @@
 //! | `GET /api/repos` | repo の一覧と、収集の今 | `ListRepos`・`GetCollectorState` |
 //! | `GET /api/timelines?from=&to=&repo=` | 期間に重なる run の試み | `ListRunTimelines`（[`PAGE_SIZE`] ずつ、頁を終わりまで） |
 //! | `GET /api/runs/{id}` | run 1 つの試みと job・step | `GetRun` |
-//! | `GET /api/trends?from=&to=&repo=&offset=` | (repo, workflow, 日) ごとの速さの移り | `ListRunTimelines`（`/api/timelines` と同じ控え） |
+//! | `GET /api/trends?from=&to=&repo=&offset=` | (repo, workflow, 日) ごとの速さの移り | `ListRunTimelines`（8 日までは `/api/timelines` と同じ控え） |
 //!
-//! - 期間は `from` 以後、`to` より前（RFC 3339 の時刻）。長さは [`MAX_WINDOW_DAYS`] 日まで（長ければ 400）。
-//! - 行は [`crate::Config::max_rows`] まで（超えれば、そこで切って `truncated: true`）。
-//! - 答えは控える（`cache.rs`）。
+//! - 期間は `from` 以後、`to` より前（RFC 3339 の時刻）。長さは [`MAX_WINDOW_DAYS`] 日まで（`/api/trends` は
+//!   [`MAX_TREND_DAYS`] 日まで。長ければ 400）。
+//! - 行は [`crate::Config::max_rows`] まで（超えれば、そこで切って `truncated: true`）。ただし 8 日を越える `/api/trends` は、
+//!   行を持たずに頁を読むたびに日ごとにまとめるので、行の上限で切らない（頁の数が [`MAX_TREND_PAGES`] に届けば切る）。
+//! - 答えは控える（`cache.rs`）。8 日を越える `/api/trends` は、まとめた答えを、期間・repo・`offset` ごとに
+//!   [`crate::Config::long_trends_ttl`] の間控える。
 //! - 誤り: 問いの形が違えば 400、名指した run・repo が無ければ 404、actions-stopwatch が誤りを返した・答えを読めなければ 502、
 //!   actions-stopwatch に届かない・混んでいれば 503。形は、アクセス制御の層の断る答え（`errors.rs`）と同じ。
 use std::collections::HashMap;
@@ -25,7 +28,7 @@ use stopwatch_view_core::api::{
     AttemptDetail, Collector, JobRow, RepoItem, ReposAnswer, RunAnswer, RunRow, Span, StepRow,
     TimelinesAnswer, TrendsAnswer, total_seconds,
 };
-use stopwatch_view_core::trends::{MAX_OFFSET_MINUTES, trends};
+use stopwatch_view_core::trends::{MAX_OFFSET_MINUTES, MAX_TREND_DAYS, TrendsBuilder, trends};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -82,6 +85,9 @@ pub const MAX_WINDOW_DAYS: i64 = 8;
 /// 行の上限の既定。
 pub const MAX_ROWS: usize = 20_000;
 
+/// 8 日を越える `/api/trends` が読む頁の数の上限（[`PAGE_SIZE`] ずつで 20 万行。壊れた呼ぶ先でも止まるように）。
+pub const MAX_TREND_PAGES: usize = 1000;
+
 /// パスが共に使う物。
 pub(crate) struct Api {
     stopwatch: Stopwatch,
@@ -89,6 +95,8 @@ pub(crate) struct Api {
     repos: Cache<ReposAnswer>,
     timelines: Cache<TimelinesAnswer>,
     runs: Cache<RunAnswer>,
+    /// 8 日を越える `/api/trends` のまとめた答え。
+    trends: Cache<TrendsAnswer>,
 }
 
 /// 画面が読むパス。
@@ -100,6 +108,7 @@ pub(crate) fn routes(config: &crate::Config) -> Router {
         repos: Cache::new(ttl),
         timelines: Cache::new(ttl),
         runs: Cache::new(ttl),
+        trends: Cache::new(config.long_trends_ttl),
     });
     Router::new()
         .route("/api/repos", get(repos))
@@ -126,7 +135,7 @@ async fn repos(State(api): State<Arc<Api>>) -> Response {
 
 /// `GET /api/timelines`。
 async fn timelines(State(api): State<Arc<Api>>, Query(params): Params) -> Response {
-    let window = match Window::read(&params) {
+    let window = match Window::read(&params, MAX_WINDOW_DAYS) {
         Ok(window) => window,
         Err(text) => return bad(text),
     };
@@ -166,7 +175,7 @@ async fn run(State(api): State<Arc<Api>>, Path(text): Path<String>) -> Response 
 
 /// `GET /api/trends`。
 async fn trends_path(State(api): State<Arc<Api>>, Query(params): Params) -> Response {
-    let window = match Window::read(&params) {
+    let window = match Window::read(&params, MAX_TREND_DAYS) {
         Ok(window) => window,
         Err(text) => return bad(text),
     };
@@ -185,6 +194,12 @@ async fn trends_path(State(api): State<Arc<Api>>, Query(params): Params) -> Resp
             }
         },
     };
+    if window.to - window.from > time::Duration::days(MAX_WINDOW_DAYS) {
+        return api.read_long_trends(&window, offset).await.map_or_else(
+            |f| upstream_failed(f, Some("errors.notFound.repo")),
+            |a| json(&*a),
+        );
+    }
     match api.read_timelines(&window).await {
         Ok(rows) => {
             let (days, summaries) = trends(&rows.runs, window.from, window.to, offset);
@@ -209,8 +224,8 @@ struct Window {
 }
 
 impl Window {
-    /// 問いの `from`・`to`・`repo` を読む。形が違えば、断る訳。
-    fn read(params: &HashMap<String, String>) -> Result<Self, Text> {
+    /// 問いの `from`・`to`・`repo` を読む（長さは `max_days` 日まで）。形が違えば、断る訳。
+    fn read(params: &HashMap<String, String>, max_days: i64) -> Result<Self, Text> {
         let at = |name: &str| {
             params
                 .get(name)
@@ -225,8 +240,8 @@ impl Window {
         if from >= to {
             return Err(Text::new("errors.query.order"));
         }
-        if to - from > time::Duration::days(MAX_WINDOW_DAYS) {
-            return Err(Text::new("errors.query.window").with_n(MAX_WINDOW_DAYS as u64));
+        if to - from > time::Duration::days(max_days) {
+            return Err(Text::new("errors.query.window").with_n(max_days as u64));
         }
         let repo = match params.get("repo").map(String::as_str) {
             None | Some("") => None,
@@ -264,6 +279,59 @@ fn repo_name(text: &str) -> bool {
 }
 
 impl Api {
+    /// 8 日を越える期間の移り: 頁を終わりまで読み、行を持たずに、頁ごとに (repo, workflow, 日) へまとめる（控えを使う。鍵は
+    /// 期間・repo・`offset`）。頁の数が [`MAX_TREND_PAGES`] に届けば、そこで切る（`truncated: true`）。
+    async fn read_long_trends(
+        &self,
+        window: &Window,
+        offset: i32,
+    ) -> Result<Arc<TrendsAnswer>, Failure> {
+        self.trends
+            .get(format!("{}:{offset}", window.key()), || async {
+                let mut builder = TrendsBuilder::new(window.from, window.to, offset);
+                let mut next = None;
+                let mut truncated = false;
+                for page_number in 1.. {
+                    let page = self
+                        .stopwatch
+                        .timelines_page(
+                            window.from,
+                            window.to,
+                            window.repo.as_deref(),
+                            PAGE_SIZE,
+                            next.take(),
+                        )
+                        .await?;
+                    for timeline in page.timelines() {
+                        builder.add(&run_row!(timeline));
+                    }
+                    next = page.next_token().map(str::to_owned);
+                    if next.is_none() {
+                        break;
+                    }
+                    if page_number >= MAX_TREND_PAGES {
+                        tracing::warn!(
+                            upstream = "actions-stopwatch",
+                            pages = page_number,
+                            "移りの頁が上限に届いたので、そこで切った"
+                        );
+                        truncated = true;
+                        break;
+                    }
+                }
+                let (days, summaries) = builder.finish();
+                Ok(TrendsAnswer {
+                    from: window.from,
+                    to: window.to,
+                    offset_minutes: offset,
+                    days,
+                    summaries,
+                    truncated,
+                })
+            })
+            .await
+    }
+
     /// 期間に重なる試みを、頁を終わりまで読んで並べる（控えを使う）。行の上限を超えれば、そこで切る。
     async fn read_timelines(&self, window: &Window) -> Result<Arc<TimelinesAnswer>, Failure> {
         self.timelines

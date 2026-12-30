@@ -25,7 +25,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use tower_http::compression::CompressionLayer;
 
-pub use crate::api::{MAX_ROWS, MAX_WINDOW_DAYS, PAGE_SIZE};
+pub use crate::api::{MAX_ROWS, MAX_TREND_PAGES, MAX_WINDOW_DAYS, PAGE_SIZE};
 pub use crate::licenses::{DEFAULT_DIR as DEFAULT_LICENSES_DIR, HTML_CSP as LICENSES_HTML_CSP};
 
 /// 画面の応答に付ける Content-Security-Policy。script と style は、stopwatch-view 自身が配る file だけを許す。
@@ -51,6 +51,10 @@ pub const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(8);
 /// 読んだ答えを控えておく長さ。
 pub const CACHE_TTL: Duration = Duration::from_secs(30);
 
+/// 8 日を越える `/api/trends` のまとめた答えを控えておく長さ。画面は、その期間の終わりを 5 分の境に切って 5 分ごとに読むので、
+/// 同じ 5 分の間に開いたほかの tab と、読めずに読み直した時が当たる。
+pub const LONG_TRENDS_TTL: Duration = Duration::from_secs(300);
+
 /// 本文の上限（axum の既定と同じ 2 MiB）。超えれば 413 `PayloadTooLarge` で返す。
 pub const BODY_LIMIT: usize = 2 * 1024 * 1024;
 
@@ -71,6 +75,8 @@ pub struct Config {
     pub upstream_timeout: Duration,
     /// 読んだ答えを控えておく長さ（既定は [`CACHE_TTL`]）。
     pub cache_ttl: Duration,
+    /// 8 日を越える `/api/trends` の答えを控えておく長さ（既定は [`LONG_TRENDS_TTL`]）。
+    pub long_trends_ttl: Duration,
     /// `/api/timelines`・`/api/trends` が読む行の上限（既定は [`MAX_ROWS`]）。
     pub max_rows: usize,
 }
@@ -85,6 +91,7 @@ impl Default for Config {
             upstream: config::DEFAULT_UPSTREAM.to_owned(),
             upstream_timeout: UPSTREAM_TIMEOUT,
             cache_ttl: CACHE_TTL,
+            long_trends_ttl: LONG_TRENDS_TTL,
             max_rows: MAX_ROWS,
         }
     }

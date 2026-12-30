@@ -15,6 +15,7 @@ result-timeline-only = 結果の絞りは、タイムラインだけに効く
 choice = { $label }（{ $n }）
 timeline-period = { $repos } repo ・ { $from }〜{ $to }（{ $offset }）
 with-truncated = { $text } ・ 行の上限で切った（終わりの側が欠けている）
+with-since = { $text } ・ 記録は { $day } から
 stale = 読めていない（最後に読めたのは { $time }）
 
 ## 窓の長さ
@@ -72,11 +73,11 @@ day-tooltip-open = 押すと、この日のタイムラインへ
 
 ## 所要時間の推移
 
-trends-period = { $repos } repo ・ 8 日（{ $from }〜{ $to }・{ $offset }）
-trends-period-empty = 8 日
-trends-none = この 8 日に終わった run はありません
-trends-none-repo = この repo には、この 8 日に終わった run がありません
-trends-none-workflow = この workflow には、この 8 日に終わった run がありません
+trends-period = { $repos } repo ・ { $days } 日（{ $from }〜{ $to }・{ $offset }）
+trends-period-empty = { $days } 日
+trends-none = この { $days } 日に終わった run はありません
+trends-none-repo = この repo には、この { $days } 日に終わった run がありません
+trends-none-workflow = この workflow には、この { $days } 日に終わった run がありません
 trends-legend = 線 = 日ごとの run の秒の中ほど ・ 面 = 遅い 1 割（p90）まで ・ 中抜きの点 = その日の run が 5 本より少ない ・ 点線 = 待ちの中ほど ・ × = 落ちた
 cards-less = 上から { $n } 個に戻す ▴
 cards-more = ほか { $n } 個 ▾
