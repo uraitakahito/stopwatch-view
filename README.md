@@ -8,7 +8,7 @@ A screen that shows how long GitHub Actions runs and jobs waited for a runner an
 
 <https://uraitakahito.github.io/stopwatch-view/>
 
-- [動かす](https://uraitakahito.github.io/stopwatch-view/run.html)（release の image を Apple Container で、host の `127.0.0.1:8820` だけに出して動かす）
+- [動かす](https://uraitakahito.github.io/stopwatch-view/run.html)（release の image を、Docker・Podman・Apple Container などの container ランタイムで、host の `127.0.0.1:8820` だけに出して動かす）
 - [画面](https://uraitakahito.github.io/stopwatch-view/screen.html)
 - [画面が読む API](https://uraitakahito.github.io/stopwatch-view/api.html)
 - [release を出す](https://uraitakahito.github.io/stopwatch-view/release.html)
