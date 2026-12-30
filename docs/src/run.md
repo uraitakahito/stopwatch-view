@@ -81,7 +81,7 @@ container start stopwatch-view
 1. `container list` で `stopwatch-view` が `running`。
 2. `curl -fsS http://127.0.0.1:8820/healthz` が `{"now":"…","status":"ok","version":"<version>","web":"built"}` の中身を返す（`version` が起こした版。**`web` が `built`**: 埋め込んだ画面が build した物。`placeholder` なら、画面の入っていない image）。これは stopwatch-view 自身が生きているかで、actions-stopwatch には聞きません。
 3. `lsof -nP -iTCP:8820 -sTCP:LISTEN` が `127.0.0.1:8820` だけを出す（`*:` で始まる行があれば LAN に開いている）。
-4. ブラウザで `http://127.0.0.1:8820/` を開き、時間の帯が出る（[画面](screen.md)）。読めない訳が出る時は、`container logs stopwatch-view` を読みます。頭の行は `stopwatch-view <version> listen=0.0.0.0:8820 upstream=http://actions-stopwatch.box:8809` です。
+4. ブラウザで `http://127.0.0.1:8820/` を開き、タイムラインが出る（[画面](screen.md)）。読めない訳が出る時は、`container logs stopwatch-view` を読みます。頭の行は `stopwatch-view <version> listen=0.0.0.0:8820 upstream=http://actions-stopwatch.box:8809` です。
 
 ## 決まり
 
@@ -97,7 +97,7 @@ ci/build-web.sh   # 画面を WebAssembly にして、サーバーが埋め込�
 STOPWATCH_VIEW_LISTEN=127.0.0.1:18820 cargo run --bin stopwatch-view-server
 ```
 
-ブラウザで `http://127.0.0.1:18820/` を開くと、今に終わる 6 時間の時間の帯が出ます（[画面](screen.md)）。止めるのは Ctrl-C です。
+ブラウザで `http://127.0.0.1:18820/` を開くと、今に終わる 6 時間のタイムラインが出ます（[画面](screen.md)）。止めるのは Ctrl-C です。
 
 `ci/build-web.sh` を流さずに起こすと、画面の代わりの物が埋め込まれ、ブラウザには「画面を起こせません」の字が出ます。`/healthz` の `web` の欄で、どちらかが分かります（`built` か `placeholder`）。
 

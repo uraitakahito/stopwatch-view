@@ -262,8 +262,8 @@ fn 上の段と_4_つの数と_repo_の行と_時刻の字を出す() {
     let harness = harness(loaded(""), 1600.0, 960.0);
     for label in [
         "stopwatch-view",
-        "帯",
-        "移り",
+        "タイムライン",
+        "推移",
         "2 repo ・ 12-17 10:00〜16:00（UTC+9）",
         "この 6 時間の run",
         // 窓に始まったのは 24 本。
@@ -286,6 +286,10 @@ fn 上の段と_4_つの数と_repo_の行と_時刻の字を出す() {
     let scene = harness.state().scene();
     // 板は、見方の札 2・絞りの札 3・言葉の札・数の板 4・帯の板・8 日の帯。
     assert_eq!(scene.panels.len(), 12);
+    // 見方の札は、14 点の字（タイムライン は 6 字、推移 は 2 字）が収まる幅で、期間の字（x 420）より前に終わる。
+    let [timeline, trends] = harness.state().layout().bar.tabs;
+    assert!(timeline.width() >= 6.0 * 14.0 && trends.width() >= 2.0 * 14.0);
+    assert!(timeline.max.x < trends.min.x && trends.max.x < 420.0);
 }
 
 #[test]

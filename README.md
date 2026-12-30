@@ -1,6 +1,6 @@
 # stopwatch-view
 
-GitHub Actions の run と job が、runner をどれだけ待ち、どれだけ動いたかを、時間の帯と速さの移りで見せる画面。データは actions-stopwatch の API から読む。
+GitHub Actions の run と job が、runner をどれだけ待ち、どれだけ動いたかを、タイムラインと所要時間の推移で見せる画面。データは actions-stopwatch の API から読む。
 
 A screen that shows how long GitHub Actions runs and jobs waited for a runner and how long they ran, as timelines and trends. It reads its data from the actions-stopwatch API.
 

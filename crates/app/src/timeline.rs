@@ -2,7 +2,7 @@
 //! （[`Text`]）と、当たりの四角（[`Hit`]）を作る純な関数（[`layout`]）。egui の `Context` を使わないので、native の試験が
 //! そのまま呼べる。決まりの数（段・目盛り・待ちの札・窓の数）は芯（[`stopwatch_view_core::timeline`]）に在る。
 //!
-//! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（帯／移り。押して替える）・期間の字・絞りの札（repo・workflow・
+//! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（タイムライン／推移。押して替える）・期間の字・絞りの札（repo・workflow・
 //!   結果。押すと一覧を開く。絞っていれば、その値と「すべて」（押すと外す））・右の端に言葉の札（日本語 / English）。
 //! - 字はみな、言葉（[`Input::lang`]）の file から引く（[`crate::i18n`]）。
 //! - 4 つの数の板: 窓の run の数・待ちの遅い 1 割（p90）・いちばん長い待ち（と、長い待ちの本数。押すと順に窓を寄せる）・落ちた数。
@@ -202,7 +202,7 @@ impl Layout {
 /// 上の段の押す所。
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Bar {
-    /// 見方の札（帯・移り）。
+    /// 見方の札（タイムライン・推移）。
     pub tabs: [Rect; 2],
     /// 絞りの札（[`Chip::ALL`] の順。押すと一覧を開く）と、絞っている札の「すべて」（押すと絞りを外す）。
     pub chips: [Rect; 3],
@@ -266,6 +266,8 @@ pub(crate) fn top_bar(
         20.0,
         theme::FG,
     ));
+    // 見方の札の幅は、字の幅に合わせる（2 枚合わせて、期間の字の手前に収まる）。
+    let mut tab_x = 230.0;
     for (k, (label, tab)) in [
         (lang.t("tab-timeline"), View::Timeline),
         (lang.t("tab-trends"), View::Trends),
@@ -273,11 +275,13 @@ pub(crate) fn top_bar(
     .into_iter()
     .enumerate()
     {
-        let rect = Rect::from_min_size(at(230.0 + 86.0 * k as f32, 18.0), vec2(80.0, 34.0));
+        let label_w = estimate_width(&label, 14.0);
+        let rect = Rect::from_min_size(at(tab_x, 18.0), vec2(label_w + 24.0, 34.0));
+        tab_x += rect.width() + 6.0;
         scene.panels.push(Panel { rect, round: 17.0 });
         let on = tab == view;
         if on {
-            let line = Rect::from_min_size(rect.min + vec2(16.0, 30.0), vec2(48.0, 2.5));
+            let line = Rect::from_min_size(rect.min + vec2(12.0, 30.0), vec2(label_w, 2.5));
             scene
                 .instances
                 .push(Instance::shape(Kind::Bar, line, 1.2, theme::RUN, 1.0, 1.6));
