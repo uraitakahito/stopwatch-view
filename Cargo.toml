@@ -1,4 +1,4 @@
-# GitHub Actions の run と job を、時間の帯と速さの移りで見せる画面と、それを配るサーバー（stopwatch-view-server）。
+# GitHub Actions の run と job を、タイムラインと所要時間の推移で見せる画面と、それを配るサーバー（stopwatch-view-server）。
 # server は crates/server、画面（egui。WebAssembly にして server が配る）は crates/app、
 # 答えの形と純な計算（server と画面の両方が使う）は crates/core。
 # データは、actions-stopwatch の API（読むだけ）から読む。呼ぶのは、その定義（Smithy。model/ に release の tag から写して置く）から

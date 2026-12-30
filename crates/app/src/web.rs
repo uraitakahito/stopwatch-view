@@ -224,7 +224,7 @@ impl Measure {
             .fps()
             .map_or_else(|| "-".to_owned(), |fps| format!("{fps:.1}"));
         format!(
-            "{plan} ・ 帯 {} 本 ・ dpr {} ・ {}×{} px\n{fps} fps（2 秒の平均）・ 枚の間 p50 {} ms ・ p95 {} ms",
+            "{plan} ・ バー {} 本 ・ dpr {} ・ {}×{} px\n{fps} fps（2 秒の平均）・ 枚の間 p50 {} ms ・ p95 {} ms",
             self.scene.len(),
             self.window.device_pixel_ratio(),
             self.canvas.width(),

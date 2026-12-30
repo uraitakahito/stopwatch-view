@@ -7,7 +7,7 @@
 | `/api/repos` | repo の一覧と、収集の今 | `ListRepos`・`GetCollectorState` |
 | `/api/timelines?from=&to=&repo=` | 期間に少しでも重なる run の試み | `ListRunTimelines` |
 | `/api/runs/{id}` | run 1 つの試みと、その job・step | `GetRun` |
-| `/api/trends?from=&to=&repo=&offset=` | (repo, workflow, 日) ごとの速さの移り | `ListRunTimelines` |
+| `/api/trends?from=&to=&repo=&offset=` | (repo, workflow, 日) ごとの所要時間の推移 | `ListRunTimelines` |
 
 actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足す・外す操作（`PutRepo`・`RemoveRepo`）も在りますが、サーバーは呼びません（`crates/server/tests/read_only.rs` が、サーバーの code の字を見て、読む操作のほかの呼び出しがあれば落とします）。
 

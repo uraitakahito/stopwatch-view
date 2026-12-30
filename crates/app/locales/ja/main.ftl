@@ -3,14 +3,14 @@
 
 ## 上の段
 
-tab-timeline = 帯
-tab-trends = 移り
+tab-timeline = タイムライン
+tab-trends = 推移
 chip-repo = repo: { $value }
 chip-workflow = workflow: { $value }
 chip-result = 結果: { $value }
 all = すべて
 clear-filter = 絞りを外す
-result-timeline-only = 結果の絞りは、帯の画面だけに効く
+result-timeline-only = 結果の絞りは、タイムラインだけに効く
 # 絞りの一覧の選び 1 つ（名と、数）。
 choice = { $label }（{ $n }）
 timeline-period = { $repos } repo ・ { $from }〜{ $to }（{ $offset }）
@@ -34,7 +34,7 @@ runs-count = { $n } 本
 long-waits-none = 長い待ち（1 分以上）は無い
 long-waits = 長い待ち { $n } 本 →
 
-## 帯
+## タイムライン
 
 failed = 読めません: { $why }
 loading = 読んでいます…
@@ -42,7 +42,7 @@ no-runs-window = この窓に run はありません
 overview-label = 8 日（掴んで時の窓を動かす）
 badge-one = ! { $longest }
 badge-many = ! ×{ $n } ・ いちばん長い { $longest }
-see-trends = 移りで、この repo を見る
+see-trends = この repo の所要時間の推移を見る
 
 ## 結果
 
@@ -68,9 +68,9 @@ run-tooltip = 待ち { $wait } ・ 長さ { $length } ・ { $result }
 run-head = { $result } ・ 待ち { $wait } ・ 長さ { $length }
 day-tooltip-duration = 中ほど { $median } ・ 遅い 1 割 { $p90 }
 day-tooltip-count = { $n } 本 ・ 待ちの中ほど { $wait } ・ 落ちた { $failures } 本
-day-tooltip-open = 押すと、この日の帯へ
+day-tooltip-open = 押すと、この日のタイムラインへ
 
-## 移り
+## 所要時間の推移
 
 trends-period = { $repos } repo ・ 8 日（{ $from }〜{ $to }・{ $offset }）
 trends-period-empty = 8 日
