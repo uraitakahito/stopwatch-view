@@ -8,7 +8,7 @@ Apple Container（`container` CLI）で、release の image を動かします�
 | container | `stopwatch-view`（`127.0.0.1:8820` → 中の 8820。メモリは Apple Container の下限の 200 MiB、CPU は 1） |
 | URL | host のブラウザから `http://127.0.0.1:8820/`（画面） |
 | data | 無い（DB も volume も持たない。鍵も token も持たない） |
-| 記録 | `container logs stopwatch-view`（起きた時の行・止める合図・断った要求の行・actions-stopwatch に聞けなかった時の行） |
+| 記録 | `container logs stopwatch-view`（起きた時の行・止める合図・断った要求の行・actions-stopwatch からデータを取得できなかった時の行） |
 
 ## 設定
 
@@ -17,10 +17,10 @@ Apple Container（`container` CLI）で、release の image を動かします�
 | 名 | 中身 | 既定 |
 |---|---|---|
 | `STOPWATCH_VIEW_LISTEN` | 待ち受ける所。port を `0` にすると、空いた port を OS が選び、起きた時の記録の行に出る | `127.0.0.1:8820`（image の中では `0.0.0.0:8820`。image の既定のままでよい） |
-| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の聞く先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[画面が読む API](api.md)）が問われた時に聞く（起きる時には聞かない） | `http://127.0.0.1:8809`（container の外で動かす時だけ届く） |
+| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の接続先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[画面が読む API](api.md)）が呼ばれた時に接続する（起動時には接続しない） | `http://127.0.0.1:8809`（container の外で動かす時だけ届く） |
 
 - container の中の `127.0.0.1` は container 自身で、host の port には届きません。container で動かす時は、actions-stopwatch の container の名で `STOPWATCH_VIEW_UPSTREAM=http://actions-stopwatch.box:8809` と書きます（既定の network では、Apple Container の DNS が domain `box` の名を答えます。domain の付かない名では届きません）。
-- actions-stopwatch は、`Host` が `127.0.0.1`・`localhost` でない要求を断ります。stopwatch-view は、聞く時の `Host` をいつも `127.0.0.1` にするので、container の名で聞いても断られません。
+- actions-stopwatch は、`Host` が `127.0.0.1`・`localhost` でない要求を断ります。stopwatch-view は、送る `Host` をいつも `127.0.0.1` にするので、接続先に container の名を書いても断られません。
 
 ## 起こす
 
@@ -33,7 +33,7 @@ container run -d --name stopwatch-view -p 127.0.0.1:8820:8820 -m 200M -c 1 -e ST
 
 `latest` は、いちばん新しい版（rc でない）を指す名で、版を出すたびに、release の workflow が終わった時に替わります。版を決めて起こすなら、`latest` を `v<version>`（例 `v0.1.0`）に替えて打ちます。起こした版は「確かめる」の 2 の `version` で見ます。
 
-- actions-stopwatch より先に起こしてもかまいません（起きる時には聞かないので起き、画面は読めるまで訳を出します）。
+- actions-stopwatch より先に起こしてもかまいません（起動時には接続しないので、そのまま起き、画面は読めるまで訳を出します）。
 
 > [!WARNING]
 > `-p` には必ず `127.0.0.1:` を書きます。`-p 8820:8820` と書くと LAN に開きます。
@@ -79,7 +79,7 @@ container start stopwatch-view
 ## 確かめる
 
 1. `container list` で `stopwatch-view` が `running`。
-2. `curl -fsS http://127.0.0.1:8820/healthz` が `{"now":"…","status":"ok","version":"<version>","web":"built"}` の中身を返す（`version` が起こした版。**`web` が `built`**: 埋め込んだ画面が build した物。`placeholder` なら、画面の入っていない image）。これは stopwatch-view 自身が生きているかで、actions-stopwatch には聞きません。
+2. `curl -fsS http://127.0.0.1:8820/healthz` が `{"now":"…","status":"ok","version":"<version>","web":"built"}` の中身を返す（`version` が起こした版。**`web` が `built`**: 埋め込んだ画面が build した物。`placeholder` なら、画面の入っていない image）。これは stopwatch-view 自身が生きているかで、actions-stopwatch には接続しません。
 3. `lsof -nP -iTCP:8820 -sTCP:LISTEN` が `127.0.0.1:8820` だけを出す（`*:` で始まる行があれば LAN に開いている）。
 4. ブラウザで `http://127.0.0.1:8820/` を開き、タイムラインが出る（[画面](screen.md)）。読めない訳が出る時は、`container logs stopwatch-view` を読みます。頭の行は `stopwatch-view <version> listen=0.0.0.0:8820 upstream=http://actions-stopwatch.box:8809` です。
 
@@ -106,7 +106,7 @@ curl -s http://127.0.0.1:18820/healthz
 # {"now":"…","status":"ok","version":"0.1.0","web":"built"}
 ```
 
-起きた時の記録の行には、版・待ち受ける所・聞く先が出ます。
+起きた時の記録の行には、版・待ち受ける所・接続先が出ます。
 
 ```text
 stopwatch-view 0.1.0 listen=127.0.0.1:18820 upstream=http://127.0.0.1:8809
