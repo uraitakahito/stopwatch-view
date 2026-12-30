@@ -284,8 +284,8 @@ fn 上の段と_4_つの数と_repo_の行と_時刻の字を出す() {
     // 時刻の字は、帯の上と下に 1 つずつ（1 時間ごと）。
     assert_eq!(harness.query_all_by_label("13:00").count(), 2);
     let scene = harness.state().scene();
-    // 板は、見方の札 2・絞りの札 3・言葉の札・数の板 4・帯の板・8 日の帯。
-    assert_eq!(scene.panels.len(), 12);
+    // 板は、見方の札 2・幅の札 4・絞りの札 3・言葉の札・数の板 4・帯の板・8 日の帯。
+    assert_eq!(scene.panels.len(), 16);
     // 見方の札は、14 点の字（タイムライン は 6 字、推移 は 2 字）が収まる幅で、期間の字（x 420）より前に終わる。
     let [timeline, trends] = harness.state().layout().bar.tabs;
     assert!(timeline.width() >= 6.0 * 14.0 && trends.width() >= 2.0 * 14.0);
@@ -331,6 +331,7 @@ fn 帯の形の決まり() {
         stale_since: None,
         reserve: 0.0,
         chips: Chips::default(),
+        live_span: None,
         lang: Lang::Ja,
         lines: &lines,
         measure: None,
@@ -426,6 +427,7 @@ fn timeline_input<'a>(
         stale_since: None,
         reserve: 0.0,
         chips: Chips::default(),
+        live_span: None,
         lang: Lang::Ja,
         lines,
         measure: None,
@@ -721,6 +723,115 @@ fn url_の_hash_から窓と_repo_と_run_を読む() {
     );
     assert_eq!(app.window().seconds(), 8 * 86_400);
     assert!(!app.hash().contains("repo="));
+}
+
+#[test]
+fn 幅の札を押すと_今に終わるその長さで今に付いて動き_url_に_span_を書く() {
+    let mut harness = harness(loaded(""), 1600.0, 960.0);
+    for label in ["1 時間", "6 時間", "1 日", "7 日"] {
+        assert!(harness.query_by_label(label).is_some(), "{label}");
+    }
+    // 札は 1 段目で、期間の字より右・絞りの札より左。
+    let bar = harness.state().layout().bar;
+    let period = harness
+        .query_by_label("2 repo ・ 12-17 10:00〜16:00（UTC+9）")
+        .unwrap()
+        .rect();
+    // 画面の上の端（見方の札は上の端から 18 点）。harness の画面は余白の分だけずれる。
+    let top = bar.tabs[0].min.y - 18.0;
+    assert!(bar.spans.iter().all(|r| r.min.y == top + 20.0));
+    assert!(bar.spans[0].min.x > period.max.x && bar.spans[3].max.x < bar.chips[0].min.x);
+    // 6 時間の札に下線（今に付いて動く 6 時間）。
+    assert_eq!(harness.state().hash(), "#view=timeline");
+    click(&mut harness, bar.spans[2].center());
+    let app = harness.state_mut();
+    assert_eq!(
+        app.window(),
+        Window {
+            from: NOW - 86_400,
+            to: NOW
+        }
+    );
+    assert_eq!(app.hash(), "#view=timeline&span=24h");
+    // 24 時間以上の窓は、60 秒ごとに読み直す。
+    assert_eq!(app.poll_ms(), 60_000.0);
+    let mut app = loaded("#span=24h");
+    assert_eq!(app.window().seconds(), 86_400);
+    app.set_now((NOW + 40) as f64 * 1000.0);
+    assert!(
+        !app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Timelines { .. }))
+    );
+    app.set_now((NOW + 61) as f64 * 1000.0);
+    assert!(
+        app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Timelines { window, .. } if window.seconds() == 86_400 && window.to == NOW + 60))
+    );
+}
+
+#[test]
+fn url_の_span_で長さを読み_動かした窓から_span_の無い_hash_で_6_時間に戻る() {
+    let mut app = App::starting("#view=timeline&span=7d", NOW as f64 * 1000.0, JST);
+    assert_eq!(
+        app.window(),
+        Window {
+            from: NOW - 7 * 86_400,
+            to: NOW
+        }
+    );
+    assert_eq!(app.hash(), "#view=timeline&span=7d");
+    // `from`・`to` が在れば、`span` は見ない。
+    app.apply_hash("#view=timeline&span=7d&from=2026-12-16T17:00:00Z&to=2026-12-16T19:00:00Z");
+    assert_eq!(app.window().seconds(), 2 * 3600);
+    assert!(!app.hash().contains("span="));
+    // 戻るで `span=24h` の `#` に戻れば、今に終わる 24 時間。`span` の無い `#` なら 6 時間。
+    app.apply_hash("#view=timeline&span=24h");
+    assert_eq!(
+        app.window(),
+        Window {
+            from: NOW - 86_400,
+            to: NOW
+        }
+    );
+    app.apply_hash("#view=timeline");
+    assert_eq!(app.window().seconds(), 6 * 3600);
+    // 札に無い長さは読まない（6 時間）。
+    let app = App::starting("#span=3h", NOW as f64 * 1000.0, JST);
+    assert_eq!(app.window().seconds(), 6 * 3600);
+}
+
+#[test]
+fn 狭い画面では幅の札を_2_段目に置き_読めていない字を札の右に寄せる() {
+    let mut app = loaded("");
+    app.set_now((NOW + 15) as f64 * 1000.0);
+    let request = app.requests().remove(0);
+    app.answered(&request, 502, r#"{"message":"x"}"#.as_bytes());
+    let harness = harness(app, 1000.0, 640.0);
+    let bar = harness.state().layout().bar;
+    let top = bar.tabs[0].min.y - 18.0;
+    assert!(
+        bar.spans
+            .iter()
+            .all(|r| r.min.y == top + 51.0 && r.max.y <= top + 72.0)
+    );
+    for k in 0..3 {
+        assert!(bar.spans[k].max.x < bar.spans[k + 1].min.x);
+    }
+    // 1 段目の札（見方・絞り）と重ならない。
+    for r in bar.spans {
+        assert!(bar.tabs.iter().chain(&bar.chips).all(|o| !o.intersects(r)));
+    }
+    let stale = harness
+        .query_by_label("読めていない（最後に読めたのは 16:00）")
+        .unwrap()
+        .rect();
+    assert!(stale.min.x > bar.spans[3].max.x);
+    // 札は 2 段目でも押せる。
+    let mut harness = harness;
+    click(&mut harness, bar.spans[0].center());
+    assert_eq!(harness.state().window().seconds(), 3600);
 }
 
 #[test]
@@ -1026,8 +1137,8 @@ fn 広い画面では帯の画面を狭め_狭い画面では重ねて後ろを�
     assert!(!panel.overlay);
     assert!(wide.state().layout().panel.max.x < panel.rect.min.x);
     assert!((panel.rect.width() / 1600.0 - 0.3).abs() < 0.01);
-    // 板は、帯の画面の 12 枚と、run の板・GitHub の札・試みの札 2 つ。
-    assert_eq!(wide.state().scene().panels.len(), 12 + 4);
+    // 板は、帯の画面の 16 枚と、run の板・GitHub の札・試みの札 2 つ。
+    assert_eq!(wide.state().scene().panels.len(), 16 + 4);
 
     let closed = harness(loaded(""), 1280.0, 800.0);
     let narrow = opened(1280.0, 800.0);
@@ -1136,7 +1247,7 @@ fn 閉じる_と_esc_で板を閉じ_url_の_hash_から_run_を外す() {
     assert_eq!(harness.state().hash(), "#view=timeline");
     assert_eq!(harness.state().status().panel, "");
     // 帯の画面は、元の幅に戻る。
-    assert_eq!(harness.state().scene().panels.len(), 12);
+    assert_eq!(harness.state().scene().panels.len(), 16);
 
     let mut harness = opened(1280.0, 800.0);
     harness.key_press(egui::Key::Escape);

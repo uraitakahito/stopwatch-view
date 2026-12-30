@@ -21,6 +21,19 @@ test('入口を開くと、今に終わる 6 時間を読んで帯を描く（co
   expect(problems).toEqual([]);
 });
 
+test('#span=24h で開くと、今に終わる 24 時間を読む（# はそのまま）', async ({ page }) => {
+  const problems = collectProblems(page);
+  const asked = page.waitForResponse((r) => {
+    const url = new URL(r.url());
+    return url.pathname === '/api/timelines' && Date.parse(url.searchParams.get('to') ?? '') - Date.parse(url.searchParams.get('from') ?? '') === 24 * 3_600_000;
+  });
+  await openReady(page, '/#view=timeline&span=24h');
+  const window = new URL((await asked).url()).searchParams;
+  expect(window.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00Z$/);
+  await expect.poll(() => new URL(page.url()).hash).toBe('#view=timeline&span=24h');
+  expect(problems).toEqual([]);
+});
+
 test('canvas に絵が描かれている（1 色の塗りつぶしではない）', async ({ page }) => {
   const problems = collectProblems(page);
   await openReady(page);
