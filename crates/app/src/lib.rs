@@ -44,7 +44,8 @@ use stopwatch_view_core::api::{
 };
 use stopwatch_view_core::run::outdated;
 use stopwatch_view_core::timeline::{
-    DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, Window, density, next_long_wait, rfc3339, times,
+    DEFAULT_WINDOW_SECONDS, MAX_WINDOW_SECONDS, SPANS, Window, density, next_long_wait, rfc3339,
+    times,
 };
 use stopwatch_view_core::trends::{day_bounds, local_days, repo_days};
 
@@ -56,6 +57,11 @@ use timeline::{Bar, Chips, Input, Layout, Measure, Text, layout, result_text};
 
 /// 開いている間、`/api/timelines` を読み直す間（ミリ秒）。隠れた tab では読まない（ブラウザが描くのを止める）。
 pub const POLL_MS: f64 = 15_000.0;
+
+/// 窓が [`SLOW_POLL_SECONDS`] 以上の時の、`/api/timelines` を読み直す間（ミリ秒）。長い窓では画面の 1 点が数分に当たり、15 秒では
+/// 見た目が変わらないのに、上流から多くの頁を読み直すため。
+pub const SLOW_POLL_MS: f64 = 60_000.0;
+pub const SLOW_POLL_SECONDS: i64 = 24 * 60 * 60;
 
 /// 8 日の帯と、repo の一覧（測る repo は増え減りする）を読み直す間（ミリ秒）。
 pub const OVERVIEW_MS: f64 = 300_000.0;
@@ -414,12 +420,13 @@ impl App {
                         self.loaded_live = false;
                     }
                 }
-                None if !self.live => {
-                    self.window = Window::latest(self.now(), DEFAULT_WINDOW_SECONDS);
-                    self.live = true;
-                    self.loaded_live = false;
+                // 窓が無ければ、今に終わる `span=` の長さ（無ければ 6 時間）で、今に付いて動く。
+                None => {
+                    let span = p.span.unwrap_or(DEFAULT_WINDOW_SECONDS);
+                    if !self.live || self.window.seconds() != span {
+                        self.set_span(span);
+                    }
                 }
-                None => {}
             }
             self.select(p.run);
         }
@@ -596,7 +603,7 @@ impl App {
         let now = self.now();
         let want = self.window.request();
         let covered = self.loaded.is_some_and(|l| l.covers(&want));
-        let stale = self.now_ms - self.loaded_at >= POLL_MS;
+        let stale = self.now_ms - self.loaded_at >= self.poll_ms();
         if self.asking.is_none()
             && !self.dragging
             && self.now_ms >= self.retry_at
@@ -798,6 +805,7 @@ impl App {
                 .map(|_| (self.loaded_at / 1000.0).floor() as i64),
             reserve,
             chips: self.chips(),
+            live_span: self.live.then_some(self.window.seconds()),
             lang,
             lines: &self.lines(),
             measure: Some(Measure(&|text, size| {
@@ -919,6 +927,23 @@ impl App {
                 if clear.clicked() {
                     self.pick(chip, None);
                 }
+            }
+        }
+        // 幅の札（帯の画面だけ。移りの画面では置かない）。
+        for (k, (_, seconds)) in SPANS.into_iter().enumerate() {
+            if bar.spans[k] == Rect::NOTHING {
+                continue;
+            }
+            let span = ui
+                .interact(
+                    bar.spans[k],
+                    egui::Id::unique(("span", k)),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if span.clicked() {
+                self.set_span(seconds);
+                self.menu = None;
             }
         }
         let toggle = ui
@@ -1184,6 +1209,22 @@ impl App {
             lang,
         };
         Some(run::place(&input, screen))
+    }
+
+    /// 窓を、今に終わる `seconds` の長さにし、今に付いて動かす（幅の札と、`#` の `span=`）。
+    fn set_span(&mut self, seconds: i64) {
+        self.window = Window::latest(self.now(), seconds);
+        self.live = true;
+        self.loaded_live = false;
+    }
+
+    /// `/api/timelines` を読み直す間（ミリ秒）: 窓が [`SLOW_POLL_SECONDS`] 以上なら [`SLOW_POLL_MS`]、ほかは [`POLL_MS`]。
+    pub fn poll_ms(&self) -> f64 {
+        if self.window.seconds() >= SLOW_POLL_SECONDS {
+            SLOW_POLL_MS
+        } else {
+            POLL_MS
+        }
     }
 
     /// 窓を手で動かした（今に付いて動くのをやめる。未来へは、窓の 1 割まで）。
@@ -1566,8 +1607,8 @@ impl App {
         self.trends_layout.as_ref()
     }
 
-    /// 今の条件の URL の `#`（[`hash::format`]。今に付いて動く窓では `from`・`to` を書かず、移りの画面では窓と `run` を
-    /// 書かない。言葉は、選んだ時だけ書く）。
+    /// 今の条件の URL の `#`（[`hash::format`]。今に付いて動く窓では `from`・`to` を書かず、長さが 6 時間でなければ `span` を
+    /// 書く。移りの画面では窓・幅・`run` を書かない。言葉は、選んだ時だけ書く）。
     pub fn hash(&self) -> String {
         hash::format(&Params {
             view: self.view,
@@ -1575,6 +1616,7 @@ impl App {
             workflow: self.filters.workflow.clone(),
             result: self.filters.result,
             window: (!self.live).then_some((self.window.from, self.window.to)),
+            span: self.live.then_some(self.window.seconds()),
             run: self.selected,
             lang: self.chosen_lang,
         })

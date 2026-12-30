@@ -1,11 +1,15 @@
-//! URL の `#` の引数（`view=timeline&repo=&workflow=&result=&from=&to=&run=&lang=`）を読む・書く純な関数。
+//! URL の `#` の引数（`view=timeline&repo=&workflow=&result=&from=&to=&span=&run=&lang=`）を読む・書く純な関数。
 //!
 //! - [`parse`] は読む。読めない値（形の違う repo・workflow、知らない結果・言葉、読めない時刻、`from` が `to` より後）は、無い物と見る。
-//! - [`format`] は書く。移りの画面では、窓（`from`・`to`）と `run` を書かない。窓が無ければ（今に付いて動く窓）、`from`・`to` を書かない。
+//! - [`format`] は書く。移りの画面では、窓（`from`・`to`）・幅（`span`）・`run` を書かない。窓が無ければ（今に付いて動く窓）、`from`・`to` を
+//!   書かず、幅が既定の 6 時間でなければ `span` を書く（窓が在れば `span` は書かない。読む時も `from`・`to` が先）。
 //! - 値は、英数字と `-`・`.`・`_`・`~`・`/`・`:` のほかを、UTF-8 の byte ごとに `%XX` にして書き（[`encode`]）、読む時に戻す
 //!   （[`decode`]。戻せない値は無い物と見る）。だから workflow の path に空白・`&`・`+`・日本語などが在っても、書いて読むと同じ。
-//! - [`pushes`] は、書き替える時に、戻るの履歴を増やすか（見方・絞り・run・言葉が替わった時。窓だけが替わった時は増やさない）。
-use stopwatch_view_core::timeline::{parse_rfc3339, rfc3339};
+//! - [`pushes`] は、書き替える時に、戻るの履歴を増やすか（見方・絞り・幅・run・言葉が替わった時。窓だけが替わった時は増やさない）。
+//!   だから、幅の札を押した時と、札の幅から窓を動かした初めの 1 回（`span` が消える）は、履歴を増やす。
+use stopwatch_view_core::timeline::{
+    DEFAULT_WINDOW_SECONDS, parse_rfc3339, rfc3339, span_code, span_seconds,
+};
 
 use crate::View;
 use crate::filter::{Outcome, workflow_name};
@@ -21,6 +25,9 @@ pub struct Params {
     pub result: Option<Outcome>,
     /// 窓（UNIX の秒。初めが終わりより前）。
     pub window: Option<(i64, i64)>,
+    /// 今に付いて動く窓の長さ（秒。幅の札の長さ [`stopwatch_view_core::timeline::SPANS`] のうち、既定の 6 時間でない物だけ）。
+    /// 窓が在る時は見ない。
+    pub span: Option<i64>,
     pub run: Option<i64>,
     pub lang: Option<Lang>,
 }
@@ -86,6 +93,8 @@ pub fn parse(hash: &str) -> Params {
             "result" => p.result = Outcome::parse(value),
             "from" => from = parse_rfc3339(value),
             "to" => to = parse_rfc3339(value),
+            // 既定の 6 時間は、書かない時と同じ（無い）と読む。
+            "span" => p.span = span_seconds(value).filter(|s| *s != DEFAULT_WINDOW_SECONDS),
             "run" => p.run = value.parse().ok(),
             "lang" => p.lang = Lang::parse(value),
             _ => {}
@@ -122,6 +131,12 @@ pub fn format(p: &Params) -> String {
         {
             put("from", &from);
             put("to", &to);
+        } else if let Some(code) = p
+            .span
+            .filter(|s| *s != DEFAULT_WINDOW_SECONDS)
+            .and_then(span_code)
+        {
+            put("span", code);
         }
         if let Some(run) = p.run {
             put("run", &run.to_string());
@@ -156,6 +171,7 @@ mod tests {
             workflow: Some(".github/workflows/build.yml".to_owned()),
             result: Some(Outcome::Failure),
             window: Some((FROM, FROM + 3600)),
+            span: None,
             run: Some(42),
             lang: Some(Lang::En),
         };
@@ -178,6 +194,44 @@ mod tests {
             assert_eq!(parse(&format(&p)), p);
         }
         assert_eq!(format(&Params::default()), "#view=timeline");
+    }
+
+    #[test]
+    fn 幅は札の長さだけを_窓の無い帯の画面で書く() {
+        for (code, seconds) in [("1h", 3600), ("24h", 86_400), ("7d", 7 * 86_400)] {
+            let p = Params {
+                span: Some(seconds),
+                ..Params::default()
+            };
+            let hash = format(&p);
+            assert_eq!(hash, format!("#view=timeline&span={code}"));
+            assert_eq!(parse(&hash), p);
+        }
+        // 既定の 6 時間は書かない（読めば 6 時間）。
+        let six = Params {
+            span: Some(6 * 3600),
+            ..Params::default()
+        };
+        assert_eq!(format(&six), "#view=timeline");
+        assert_eq!(parse("#span=6h").span, None);
+        // 窓が在れば幅は書かない。移りの画面でも書かない。
+        let windowed = Params {
+            window: Some((FROM, FROM + 60)),
+            span: Some(86_400),
+            ..Params::default()
+        };
+        assert!(!format(&windowed).contains("span"));
+        let trends = Params {
+            view: View::Trends,
+            span: Some(86_400),
+            ..Params::default()
+        };
+        assert_eq!(format(&trends), "#view=trends");
+        // 札に無い長さ・字は読まない。
+        for bad in ["2h", "24", "7D", "", "%32%34h"] {
+            let want = (bad == "%32%34h").then_some(86_400);
+            assert_eq!(parse(&format!("#span={bad}")).span, want, "{bad}");
+        }
     }
 
     #[test]
@@ -251,5 +305,10 @@ mod tests {
         assert!(pushes("#view=timeline", "#view=timeline&result=success"));
         assert!(pushes("#view=timeline", "#view=timeline&lang=en"));
         assert!(!pushes("", "#view=timeline"));
+        // 幅が替われば増やす（札を押した時と、札の幅から窓を動かした初めの 1 回）。
+        assert!(pushes("#view=timeline", "#view=timeline&span=24h"));
+        assert!(pushes("#view=timeline&span=24h", "#view=timeline&span=7d"));
+        assert!(pushes("#view=timeline&span=24h", a));
+        assert!(!pushes("#view=timeline&span=6h", "#view=timeline"));
     }
 }

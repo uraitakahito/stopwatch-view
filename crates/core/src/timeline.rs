@@ -1,6 +1,6 @@
 //! 時間の帯（画面 A）の純な計算。時刻は UNIX の秒（i64）、位置は画面の点（f32）で受け渡す。
 //!
-//! - 時の窓（[`Window`]）: 既定は、今を分で切り捨てた時に終わる 6 時間。長さは 1 分から 8 日まで。server に聞く期間は、
+//! - 時の窓（[`Window`]）: 既定は、今を分で切り捨てた時に終わる 6 時間（幅の札 [`SPANS`] で 1 時間・24 時間・7 日にも）。長さは 1 分から 8 日まで。server に聞く期間は、
 //!   見えている窓を分に広げ、8 日に切った物（[`Window::request`]。同じ分の間は、server の控えに当たる）。
 //! - 段（[`lanes`]）: repo ごとに、run の試みの全体の区間（`queuedAt` から、`finishedAt` か今まで）を始まりの順に並べ、
 //!   重ならない一番下の段に置く。段は [`MAX_LANES`] まで。それより上が要る試みは、段に置かない（`None`。画面は「+N」で数える）。
@@ -27,6 +27,24 @@ pub const MAX_WINDOW_SECONDS: i64 = 8 * DAY;
 
 /// 既定の窓の長さ（6 時間）。
 pub const DEFAULT_WINDOW_SECONDS: i64 = 6 * HOUR;
+
+/// 幅の札（URL の `span=` の字と、窓の長さの秒）。押すと、今に終わるその長さの窓で、今に付いて動く。
+pub const SPANS: [(&str, i64); 4] = [
+    ("1h", HOUR),
+    ("6h", 6 * HOUR),
+    ("24h", DAY),
+    ("7d", 7 * DAY),
+];
+
+/// 幅の札の秒の字（`24h`。札に無い長さは無い）。
+pub fn span_code(seconds: i64) -> Option<&'static str> {
+    SPANS.iter().find(|(_, s)| *s == seconds).map(|(c, _)| *c)
+}
+
+/// 幅の札の字の秒（札に無い字は無い）。
+pub fn span_seconds(code: &str) -> Option<i64> {
+    SPANS.iter().find(|(c, _)| *c == code).map(|(_, s)| *s)
+}
 
 /// 待ちの見せ方の境（秒）: 帯の太さより短い待ちに小さな印を付ける下限・行の地に淡い色を敷く下限・「!」の札を付ける下限。
 pub const CAP_SECONDS: i64 = 8;
@@ -491,6 +509,18 @@ mod tests {
     use super::*;
     use crate::api::Span;
     use time::macros::datetime;
+
+    #[test]
+    fn 幅の札の字と秒は行き来でき_札に無い物は無い() {
+        for (code, seconds) in SPANS {
+            assert_eq!(span_code(seconds), Some(code));
+            assert_eq!(span_seconds(code), Some(seconds));
+            assert!((MIN_WINDOW_SECONDS..=MAX_WINDOW_SECONDS).contains(&seconds));
+        }
+        assert_eq!(span_seconds("6h"), Some(DEFAULT_WINDOW_SECONDS));
+        assert_eq!(span_code(2 * HOUR), None);
+        assert_eq!(span_seconds("2h"), None);
+    }
 
     #[test]
     fn 段は_重ならない一番下に置き_上限より上は置かない() {
