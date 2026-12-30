@@ -51,6 +51,8 @@ pub struct Input<'a> {
     pub days: i64,
     /// 記録のいちばん早い初め（UNIX の秒）。期間の初めより後なら、期間の字に「記録は MM-DD から」を足す。
     pub since: Option<i64>,
+    /// その地の時刻の、UTC から東への秒（日数の札の段を、答えの無い間も同じ字の幅で判じる）。
+    pub offset: i64,
     /// 絞り（札は repo と workflow で絞る。結果は上の段の札に出すだけ）。
     pub chips: Chips<'a>,
     /// 字の言葉。
@@ -178,7 +180,29 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     if input.answer.is_some_and(|a| a.truncated) {
         period = lang.f("with-truncated", &[("text", period.into())]);
     }
-    let period_end = 420.0 + estimate_width(&period, 13.0);
+    // 日数の札の段は、答えの有り無しと日数に依らず、いちばん長い形（repo が 2 桁・日付の在る期間に「記録は MM-DD から」を
+    // 足した字）の幅で判じる（読む間と読めた後で、押した札が段を移らない）。行の上限で切った印は、まれなので入れない。
+    let widest = lang.f(
+        "with-since",
+        &[
+            (
+                "text",
+                lang.f(
+                    "trends-period",
+                    &[
+                        ("repos", 99.into()),
+                        ("days", 90.into()),
+                        ("from", "00-00".into()),
+                        ("to", "00-00".into()),
+                        ("offset", offset_text(input.offset).into()),
+                    ],
+                )
+                .into(),
+            ),
+            ("day", "00-00".into()),
+        ],
+    );
+    let period_end = 420.0 + estimate_width(&widest, 13.0);
     let mut bar = top_bar(
         &mut scene,
         &mut texts,

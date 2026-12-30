@@ -318,12 +318,11 @@ pub struct App {
     /// run の板の「GitHub で開く」を押した時の行き先（ブラウザが新しい tab で開き、取り去る）。
     open: Option<String>,
     /// 移りの答えと読めた時刻（期間の長さごとに 1 つ。帯の画面の行の線の 8 日と、移りの画面の日数の物だけを残す。見方を
-    /// 替えても、もう一方の答えを読み直すまで出しておける）・読めなかった訳・読んでいるか・次に読んでよい時刻（読めなかった時に
-    /// 待つ）。
+    /// 替えても、もう一方の答えを読み直すまで出しておける）・読めなかった期間の長さと訳と次に読んでよい時刻（その長さを
+    /// 読む時だけ待ち、訳を出す。ほかの長さには持ち越さない）・読んでいるか。
     trends: Vec<(TrendsAnswer, f64)>,
-    trends_failure: Option<Failure>,
+    trends_failure: Option<(i64, Failure, f64)>,
     trends_asking: bool,
-    trends_retry_at: f64,
     /// 移りの画面の日数（[`TREND_DAYS`] の 1 つ。URL の `days=`）。
     trend_days: i64,
     /// 移りの画面で、札をみな出すか・上に出す段・まだ段を送っていないホイールの量。
@@ -392,7 +391,6 @@ impl App {
             trends: Vec::new(),
             trends_failure: None,
             trends_asking: false,
-            trends_retry_at: 0.0,
             trend_days: DEFAULT_TREND_DAYS,
             expanded: false,
             first_row: 0,
@@ -595,8 +593,12 @@ impl App {
         }
         // 今の見方の長さの答えが無ければ（見方か日数を替えた後も）、5 分を待たずに読む。
         let wanted = self.trends_window(now);
+        let waiting = self
+            .trends_failure
+            .as_ref()
+            .is_some_and(|(length, _, at)| *length == wanted.seconds() && self.now_ms < *at);
         if !self.trends_asking
-            && self.now_ms >= self.trends_retry_at
+            && !waiting
             && self
                 .trends_entry()
                 .is_none_or(|(_, at)| self.now_ms - at >= TRENDS_MS)
@@ -723,23 +725,29 @@ impl App {
                     }
                 }
             }
-            Request::Trends { .. } => {
+            Request::Trends { window, .. } => {
                 self.trends_asking = false;
+                let length = window.seconds();
                 match read::<TrendsAnswer>(status, body) {
                     Ok(answer) => {
+                        if self
+                            .trends_failure
+                            .as_ref()
+                            .is_some_and(|(l, ..)| *l == length)
+                        {
+                            self.trends_failure = None;
+                        }
+                        // 残すのは、行の線の 8 日と今の日数の長さだけ（読む間に日数を替えた前の日数の答えは捨てる）。
                         let seconds = |a: &TrendsAnswer| (a.to - a.from).whole_seconds();
                         let keep = [MAX_WINDOW_SECONDS, self.trend_days * 86_400];
-                        let length = seconds(&answer);
                         self.trends
                             .retain(|(a, _)| seconds(a) != length && keep.contains(&seconds(a)));
-                        self.trends.push((answer, self.now_ms));
-                        self.trends_failure = None;
+                        if keep.contains(&length) {
+                            self.trends.push((answer, self.now_ms));
+                        }
                     }
                     // 前の答えが在れば、それを出したまま。どちらも 15 秒後に読み直す。
-                    Err(why) => {
-                        self.trends_failure = Some(why);
-                        self.trends_retry_at = self.now_ms + POLL_MS;
-                    }
+                    Err(why) => self.trends_failure = Some((length, why, self.now_ms + POLL_MS)),
                 }
             }
         }
@@ -872,6 +880,15 @@ impl App {
         self.trends_entry().map(|(a, _)| a)
     }
 
+    /// 今の見方の長さの移りを読めなかった訳（ほかの長さの訳は出さない）。
+    fn shown_failure(&self) -> Option<&Failure> {
+        let want = self.trends_window(0).seconds();
+        self.trends_failure
+            .as_ref()
+            .filter(|(length, ..)| *length == want)
+            .map(|(_, why, _)| why)
+    }
+
     /// 移りの画面の日数を替える（読み直しは [`App::requests`] が、答えの長さの違いで出す）。
     fn set_trend_days(&mut self, days: i64) {
         if days == self.trend_days {
@@ -909,11 +926,12 @@ impl App {
     /// 移りの画面を置く。
     fn place_trends(&self, screen: Rect) -> trends::Placed {
         let lang = self.lang();
-        let failure = self.trends_failure.as_ref().map(|f| f.text(lang));
+        let failure = self.shown_failure().map(|f| f.text(lang));
         let input = trends::Input {
             answer: self.shown_trends(),
             days: self.trend_days,
             since: self.recorded_since,
+            offset: self.offset,
             chips: self.chips(),
             lang,
             expanded: self.expanded,
@@ -1696,7 +1714,10 @@ impl App {
     pub fn status(&self) -> Status {
         let shown = match self.view {
             View::Timeline => (self.answer.is_some(), self.failure.is_some()),
-            View::Trends => (self.shown_trends().is_some(), self.trends_failure.is_some()),
+            View::Trends => (
+                self.shown_trends().is_some(),
+                self.shown_failure().is_some(),
+            ),
         };
         let state = match shown {
             (true, false) => "ready",

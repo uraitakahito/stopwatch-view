@@ -1717,6 +1717,7 @@ fn 札の図の決まり() {
         answer: Some(&answer),
         days: 7,
         since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips {
             repo: Some(ALPHA),
             ..Chips::default()
@@ -1769,6 +1770,7 @@ fn 変わりの字は向きの印と初めの日を出す() {
         answer: Some(&answer),
         days: 7,
         since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: true,
@@ -1797,6 +1799,7 @@ fn 期間の字の_repo_の数は_離れて並ぶ札の_repo_を_1_つに数え�
         answer: Some(&answer),
         days: 7,
         since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: false,
@@ -1866,6 +1869,7 @@ fn 読む間と読めない時は字を出す() {
         answer: None,
         days: 7,
         since: None,
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: false,
@@ -2007,12 +2011,13 @@ fn 日数の札を押すと_その日数の期間を読み_url_に_days_を書�
     click(&mut harness, tab.center());
     answer_trends(&mut harness);
     assert_eq!(harness.state().trend_days(), 7);
-    // 4 つの札は、期間の字の右、絞りの札の左の 1 段目に並ぶ。
+    // 4 つの札は、絞りの札より左に並ぶ。段は、いちばん長い形の期間の字（「記録は MM-DD から」の付く物）で判じるので、
+    // 1600 点の画面では期間の字の下の 2 段目。
     let bar = trends_layout(&harness).bar;
     let top = bar.tabs[0].min.y - 18.0;
     for (k, label) in ["7 日", "14 日", "30 日", "90 日"].into_iter().enumerate() {
         assert!(harness.query_by_label(label).is_some(), "{label}");
-        assert_eq!(bar.spans[k].min.y, top + 20.0, "{label}");
+        assert_eq!(bar.spans[k].min.y, top + 51.0, "{label}");
         assert!(bar.spans[k].max.x < bar.chips[0].min.x, "{label}");
     }
     click(&mut harness, bar.spans[2].center());
@@ -2056,6 +2061,65 @@ fn 日数の札を押すと_その日数の期間を読み_url_に_days_を書�
 }
 
 #[test]
+fn 日数の札は_読む間と読めた後で段を移らない() {
+    for width in [1280.0, 1440.0, 1600.0] {
+        let mut harness = harness(loaded_all("#view=trends"), width, 960.0);
+        let before = trends_layout(&harness).bar.spans;
+        click(&mut harness, before[3].center());
+        // 読む間（答えが無く、期間の字は「90 日」だけ）。
+        assert_eq!(harness.state().status().state, "loading");
+        assert_eq!(trends_layout(&harness).bar.spans, before, "{width} 読む間");
+        answer_trends(&mut harness);
+        assert_eq!(harness.state().status().state, "ready");
+        assert_eq!(
+            trends_layout(&harness).bar.spans,
+            before,
+            "{width} 読めた後"
+        );
+    }
+}
+
+#[test]
+fn 読めなかった訳と待ちは_その長さの移りだけに出し_ほかの長さは待たずに読む() {
+    // 帯の画面で 8 日が読めなかった直後に、移りの画面へ替える。
+    let mut app = App::starting("", NOW as f64 * 1000.0, JST);
+    let eight = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Trends { .. }))
+        .unwrap();
+    app.answered(&eight, 502, br#"{"message":"x"}"#);
+    app.apply_hash("#view=trends");
+    // 7 日はまだ読んでいないので、8 日の訳は出さず、15 秒を待たずに 7 日を読む。
+    assert_eq!(app.status().state, "loading");
+    let week = app
+        .requests()
+        .into_iter()
+        .find(|r| matches!(r, Request::Trends { .. }))
+        .unwrap();
+    assert_eq!(
+        week,
+        Request::Trends {
+            window: Window {
+                from: NOW - 7 * 86_400,
+                to: NOW
+            },
+            offset_minutes: JST
+        }
+    );
+    // 読む間に 30 日へ替えると、届いた 7 日の答えは捨て、30 日を読む。
+    app.apply_hash("#view=trends&days=30");
+    app.answered(&week, 200, &serde_json::to_vec(&trends_answer()).unwrap());
+    app.apply_hash("#view=trends");
+    assert_eq!(app.status().state, "loading");
+    assert!(
+        app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Trends { window, .. } if window.seconds() == 7 * 86_400))
+    );
+}
+
+#[test]
 fn url_の_days_で日数を読み_長い期間は_5_分の境に終わり_刻みを_7_日ごとにする() {
     // 今を 5 分の境の 2 分 30 秒後にする。
     let now = NOW + 150;
@@ -2080,8 +2144,14 @@ fn url_の_days_で日数を読み_長い期間は_5_分の境に終わり_刻�
         .find(|r| matches!(r, Request::Trends { .. }));
     // 90 日を読んでいる間は、次の問いを出さない（答えてから 7 日を読む）。
     assert!(week.is_none());
+    // 90 日が読めなくても、7 日の画面にはその訳を出さず、待たずに 7 日を読む。
     app.answered(trends, 0, b"");
-    assert_eq!(app.status().state, "error");
+    assert_eq!(app.status().state, "loading");
+    assert!(
+        app.requests()
+            .iter()
+            .any(|r| matches!(r, Request::Trends { window, .. } if window.seconds() == 7 * 86_400))
+    );
     // 知らない日数は既定の 7 日。
     for hash in ["#view=trends&days=8", "#view=trends&days=abc"] {
         let app = App::starting(hash, now as f64 * 1000.0, JST);
@@ -2108,6 +2178,7 @@ fn 期間の初めが記録の初めより前なら_記録は_mm_dd_から_を�
         answer: Some(&answer),
         days: 30,
         since: Some(NOW - 9 * 86_400),
+        offset: i64::from(JST) * 60,
         chips: Chips::default(),
         lang: Lang::Ja,
         expanded: false,
