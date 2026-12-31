@@ -927,15 +927,72 @@ fn 狭い画面で_2_段目に入らない長い期間の字は_終わりを切�
             ..timeline_input(&rows, &repos, window, &appearing, &lines)
         };
         let placed = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0)));
+        // 印は残し、期間の終わりを「…」で切る。
+        let mark = match lang {
+            Lang::Ja => " ・ 行の上限で切った（終わりの側が欠けている）",
+            Lang::En => " · cut at the row limit (the latest part is missing)",
+        };
         let period = placed
             .texts
             .iter()
-            .find(|t| t.text.starts_with("2 repo"))
+            .find(|t| t.text.starts_with("2 r") && t.text.ends_with(mark))
             .expect("期間の字");
-        assert!(period.text.ends_with('…'), "{}", period.text);
+        assert!(
+            period.text.ends_with(&format!("…{mark}")),
+            "{}",
+            period.text
+        );
         let right = period.pos.x + estimate_width(&period.text, period.size);
         assert!(right < placed.bar.spans[0].min.x, "{}", period.text);
         assert!(period.pos.x < placed.bar.tabs[0].min.x);
+    }
+}
+
+#[test]
+fn 推移の画面で行の上限で切った答えの期間の字も_どの幅でも上の段の札に重ならず_印を残す() {
+    // 記録の初めと、行の上限で切った印の両方が付く答え（いちばん長い形）。字の所は見積もりの幅で見る。
+    let mut answer = trends_answer_for(Window {
+        from: NOW - 30 * 86_400,
+        to: NOW,
+    });
+    answer.truncated = true;
+    for (lang, mark) in [
+        (Lang::Ja, "行の上限で切った"),
+        (Lang::En, "cut at the row limit"),
+    ] {
+        for width in [
+            1000.0, 1100.0, 1300.0, 1450.0, 1500.0, 1600.0, 1700.0, 1920.0,
+        ] {
+            let input = trends_screen::Input {
+                answer: Some(&answer),
+                days: 30,
+                since: Some(NOW - 9 * 86_400),
+                offset: i64::from(JST) * 60,
+                chips: Chips::default(),
+                lang,
+                expanded: false,
+                first_row: 0,
+                failure: None,
+            };
+            let placed =
+                trends_screen::place(&input, Rect::from_min_size(Pos2::ZERO, vec2(width, 960.0)));
+            let period = placed
+                .texts
+                .iter()
+                .find(|t| t.text.starts_with("2 r") || t.text.starts_with('…'))
+                .expect("期間の字");
+            let at = format!("{lang:?} {width}: {}", period.text);
+            assert!(period.text.contains(mark), "{at}");
+            let rect = Rect::from_min_size(
+                period.pos - vec2(0.0, period.size * 0.6),
+                vec2(estimate_width(&period.text, period.size), period.size * 1.2),
+            );
+            let bar = placed.bar;
+            let others = bar.tabs.iter().chain(&bar.chips).chain(&bar.spans);
+            for r in others.chain([&bar.lang]) {
+                assert!(!rect.intersects(*r), "{at}: {rect:?} {r:?}");
+            }
+        }
     }
 }
 
