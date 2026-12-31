@@ -1,6 +1,6 @@
 # 画面が読む API
 
-サーバーは、actions-stopwatch の API（`STOPWATCH_VIEW_UPSTREAM`。[動かす](run.md)）を読み、画面の形にして返すパスを 4 つ持ちます。どれも `GET`（と `HEAD`）だけで、アクセス制御の層（`Host` は `127.0.0.1` か `localhost` だけ）が前に掛かります。答えの型は `crates/core/src/api.rs` に置き、サーバーと画面が同じ型を使います。
+サーバーは、actions-stopwatch の API（`STOPWATCH_VIEW_UPSTREAM`。[セットアップと起動](run.md)）を読み、画面の形にして返すパスを 4 つ持ちます。どれも `GET`（と `HEAD`）だけで、アクセス制御の層（`Host` は `127.0.0.1` か `localhost` だけ）が前に掛かります。答えの型は `crates/core/src/api.rs` に置き、サーバーと画面が同じ型を使います。
 
 | パス | 中身 | 読む actions-stopwatch の操作 |
 |---|---|---|

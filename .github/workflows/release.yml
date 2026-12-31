@@ -8,7 +8,7 @@ name: release
 # stopwatch-view に CLI は無いので、release に付ける file も無い（許しの文は image の /licenses に入る）。
 #
 # どの tag も Containerfile で作り、空の image の中で動くかを見る。tag に「-rc.」の付く物（v<版>-rc.<n>）は、GitHub の pre-release にする。
-# release を書いた後、job latest が、いちばん新しい版（rc でない）なら、置いた image に名 latest も付ける（docs の「動かす」の起こす命令が latest を取る）。
+# release を書いた後、job latest が、いちばん新しい版（rc でない）なら、置いた image に名 latest も付ける（docs の「セットアップと起動」の「起動する」の命令が latest を取る）。
 on:
   push:
     tags: ["v*"]
@@ -141,7 +141,7 @@ jobs:
             # CHANGELOG.md の、この版の節（`## <版>` の次の行から、次の `## ` の前まで）。節の在ることは job check が見た。
             awk -v head="## $version" '$0 == head { on = 1; next } on && /^## / { exit } on' CHANGELOG.md
             echo
-            echo "動かし方は [動かす](https://uraitakahito.github.io/stopwatch-view/run.html)・上げ方は [版を上げる](https://uraitakahito.github.io/stopwatch-view/run.html#版を上げる)。"
+            echo "動かし方は [セットアップと起動](https://uraitakahito.github.io/stopwatch-view/run.html)・上げ方は [版を上げる](https://uraitakahito.github.io/stopwatch-view/run.html#版を上げる)。"
             echo
             cat out/image-report.md
           } > notes.md

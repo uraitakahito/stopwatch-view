@@ -83,7 +83,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 
 測り直す時:
 
-1. 相手の actions-stopwatch か、e2e の作り物の相手（`e2e/stub.mjs`）に向けて server を起こす（[動かす](run.md)）。バーは作り物なので、
+1. 相手の actions-stopwatch か、e2e の作り物の相手（`e2e/stub.mjs`）に向けて server を起こす（[セットアップと起動](run.md)）。バーは作り物なので、
    読む行は要らない。
 2. GPU を使うブラウザで `http://127.0.0.1:<port>/#bench=5000` を開く（手元で試す port は 18820。バーの数は `#bench=` の数）。
    canvas の画素の数は、窓の大きさと画素の比で決まる。
