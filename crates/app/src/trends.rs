@@ -26,7 +26,9 @@ use crate::View;
 use crate::i18n::Lang;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
-use crate::timeline::{Bar, Chips, LAPTOP, Text, offset_text, span_chips, stamp, text, top_bar};
+use crate::timeline::{
+    Bar, Chips, LAPTOP, PERIOD_X, Period, Text, offset_text, span_chips, stamp, text, top_bar,
+};
 
 /// 既定で出す札の数（3 列なら 3 段）。
 pub const TOP_CARDS: usize = 9;
@@ -146,7 +148,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     });
 
     // ---- 上の段 ----
-    let mut period = match input.answer {
+    let base = match input.answer {
         Some(a) => {
             // 札は数の順なので、同じ repo が離れて並ぶ。
             let repos: BTreeSet<&str> = order.iter().map(|&k| summaries[k].repo.as_str()).collect();
@@ -167,48 +169,67 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         }
         None => lang.f("trends-period-empty", &[("days", input.days.into())]),
     };
-    if let (Some(a), Some(since)) = (input.answer, input.since)
-        && since > a.from.unix_timestamp()
-    {
-        let day = stamp(since, i64::from(a.offset_minutes) * 60);
-        let day = day.get(..5).unwrap_or_default().to_owned();
-        period = lang.f(
-            "with-since",
-            &[("text", period.into()), ("day", day.into())],
-        );
-    }
-    if input.answer.is_some_and(|a| a.truncated) {
-        period = lang.f("with-truncated", &[("text", period.into())]);
-    }
-    // 日数の札の段は、答えの有り無しと日数に依らず、いちばん長い形（repo が 2 桁・日付の在る期間に「記録は MM-DD から」を
-    // 足した字）の幅で判じる（読む間と読めた後で、押した札が段を移らない）。行の上限で切った印は、まれなので入れない。
-    let widest = lang.f(
-        "with-since",
-        &[
-            (
-                "text",
-                lang.f(
-                    "trends-period",
-                    &[
-                        ("repos", 99.into()),
-                        ("days", 90.into()),
-                        ("from", "00-00".into()),
-                        ("to", "00-00".into()),
-                        ("offset", offset_text(input.offset).into()),
-                    ],
-                )
-                .into(),
+    // 印: 期間の初めが記録の初めより前なら「記録は MM-DD から」、答えが行の上限で切られていれば、その印。
+    let since_day = match (input.answer, input.since) {
+        (Some(a), Some(since)) if since > a.from.unix_timestamp() => {
+            let day = stamp(since, i64::from(a.offset_minutes) * 60);
+            Some(day.get(..5).unwrap_or_default().to_owned())
+        }
+        _ => None,
+    };
+    let truncated = input.answer.is_some_and(|a| a.truncated);
+    let truncate = |text: String| {
+        if truncated {
+            lang.f("with-truncated", &[("text", text.into())])
+        } else {
+            text
+        }
+    };
+    let marks = |text: String| {
+        truncate(match &since_day {
+            Some(day) => lang.f(
+                "with-since",
+                &[("text", text.into()), ("day", day.clone().into())],
             ),
-            ("day", "00-00".into()),
-        ],
+            None => text,
+        })
+    };
+    // 日数の札の段は、答えの有り無しと日数に依らず、いちばん長い形（repo が 2 桁・日付の在る期間に「記録は MM-DD から」を
+    // 足した字）の幅で判じる（読む間と読めた後で、押した札が段を移らない）。行の上限で切った印は、答えが切られている時だけ
+    // 足す（帯の画面と同じ。段が移るのは、答えが切られた形に替わった時だけ）。
+    let widest = truncate(
+        lang.f(
+            "with-since",
+            &[
+                (
+                    "text",
+                    lang.f(
+                        "trends-period",
+                        &[
+                            ("repos", 99.into()),
+                            ("days", 90.into()),
+                            ("from", "00-00".into()),
+                            ("to", "00-00".into()),
+                            ("offset", offset_text(input.offset).into()),
+                        ],
+                    )
+                    .into(),
+                ),
+                ("day", "00-00".into()),
+            ],
+        ),
     );
-    let period_end = 420.0 + estimate_width(&widest, 13.0);
+    let period_end = PERIOD_X + estimate_width(&widest, 13.0);
     let mut bar = top_bar(
         &mut scene,
         &mut texts,
         screen,
         View::Trends,
-        period,
+        Period {
+            base,
+            marks: &marks,
+        },
+        period_end,
         input.chips,
         lang,
     );

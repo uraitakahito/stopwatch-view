@@ -3,9 +3,10 @@
 //! そのまま呼べる。決まりの数（段・目盛り・待ちの札・窓の数）は芯（[`stopwatch_view_core::timeline`]）に在る。
 //!
 //! - 上の段（[`top_bar`]。移りの画面と同じ）: 名・見方の札（タイムライン／推移。押して替える）・期間の字・絞りの札（repo・workflow・
-//!   結果。押すと一覧を開く。絞っていれば、その値と「すべて」（押すと外す））・右の端に言葉の札（日本語 / English）。
+//!   結果。押すと一覧を開く。絞っていれば、その値と「すべて」（押すと外す））・右の端に言葉の札（日本語 / English）。期間の字は、
+//!   いちばん長い形が絞りの札の手前に入らない狭い画面では、2 段目の左（名の下）に小さく置く。
 //! - 幅の札（[`span_chips`]。帯の画面では窓の長さの [`SPANS`]: 1 時間・6 時間・1 日・7 日。推移の画面では日数）: 絞りの札の左に
-//!   置き、いちばん長い形の期間の字（帯の画面は日をまたぐ窓の物）に届く画面では、2 段目（期間の字の下）に小さく置く（窓の長さを
+//!   置き、いちばん長い形の期間の字（帯の画面は日をまたぐ窓の物）に届く画面では、2 段目（1 段目の期間の字の左の端の下）に小さく置く（窓の長さを
 //!   替えても段は替わらない）。今に付いて動く窓の長さと同じ札に下線。読めていない時の字は、2 段目の札の右に寄せる。
 //! - 字はみな、言葉（[`Input::lang`]）の file から引く（[`crate::i18n`]）。
 //! - 4 つの数の板: 窓の run の数・待ちの遅い 1 割（p90）・いちばん長い待ち（と、長い待ちの本数。押すと順に窓を寄せる）・落ちた数。
@@ -255,12 +256,16 @@ const LANG_NAMES: [(Lang, &str); 2] = [(Lang::Ja, "日本語"), (Lang::En, "Engl
 
 /// 上の段: 名・見方の札（`view` の札に下線）・期間の字（`period`）・絞りの札（左から repo・workflow・結果）・言葉の札。
 /// 絞っている札は、その値と「すべて」（押すと外す）を出す。移りの画面では、結果の札を淡くする（移りは結果で絞らない）。
+/// 期間の字は、いちばん長い形（`period_end` まで。呼ぶ側が測る）が絞りの札の手前に入れば 1 段目に置き、入らない狭い画面では
+/// 2 段目の左（名の下）に置く（[`place_period`]）。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn top_bar(
     scene: &mut Scene,
     texts: &mut Vec<Text>,
     screen: Rect,
     view: View,
-    period: String,
+    period: Period<'_>,
+    period_end: f32,
     chips: Chips<'_>,
     lang: Lang,
 ) -> Bar {
@@ -304,13 +309,6 @@ pub(crate) fn top_bar(
             color,
         ));
     }
-    texts.push(text(
-        at(420.0, 35.0),
-        Align2::LEFT_CENTER,
-        period,
-        13.0,
-        theme::MUTE,
-    ));
     // 言葉の札（右の端）: 今の言葉を明るく。
     let mut cx = screen.width() - 28.0;
     let names: Vec<f32> = LANG_NAMES
@@ -394,12 +392,86 @@ pub(crate) fn top_bar(
         }
         cx -= 4.0;
     }
+    texts.push(place_period(
+        o,
+        period,
+        period_end,
+        bar.chips[0].min.x - o.x,
+    ));
     bar
+}
+
+/// 期間の字の左の端（画面の左からの点。1 段目は見方の札の右、2 段目は幅の札の左の端）。
+pub(crate) const PERIOD_X: f32 = 420.0;
+
+/// 期間の字: 期間（`base`）と、それに印（行の上限で切った・記録の初め）を足す `marks`（印が無ければ、そのまま返す）。
+/// 2 段目に入らない時に、印を残して期間の側を縮めるため、分けて渡す（[`place_period`]）。
+pub(crate) struct Period<'a> {
+    pub base: String,
+    pub marks: &'a dyn Fn(String) -> String,
+}
+
+/// 期間の字を置く（`o` は画面の左上）。いちばん長い形の右の端 `period_end`（印も入れて呼ぶ側が測る）が、絞りの札の左の端
+/// `chips_x` の 12 点手前までに入れば、1 段目の [`PERIOD_X`] から 13 点の字で。入らなければ（狭い画面）、2 段目の左（名の下）
+/// から、2 段目の幅の札（[`PERIOD_X`] から）の 12 点手前までに、2 段目の札と同じ 11 点の字で置く。それより長い字は、印を残して
+/// 期間の終わりを「…」で切り、印だけでも入らなければ、字の終わりを切る。段は、いちばん長い形で判じる（窓を替えても、字が段を
+/// 移らない）。1 段目に入らない画面では幅の札も必ず 2 段目なので（[`span_chips`]）、2 段目の左は空いている。
+fn place_period(o: Pos2, period: Period<'_>, period_end: f32, chips_x: f32) -> Text {
+    let marks = period.marks;
+    if period_end + 12.0 <= chips_x {
+        return text(
+            pos2(o.x + PERIOD_X, o.y + 35.0),
+            Align2::LEFT_CENTER,
+            marks(period.base),
+            13.0,
+            theme::MUTE,
+        );
+    }
+    let (left, size) = (28.0, 11.0);
+    let max = PERIOD_X - 12.0 - left;
+    let fits = |s: &str| estimate_width(s, size) <= max;
+    let full = marks(period.base.clone());
+    let shown = if fits(&full) {
+        full
+    } else {
+        // 期間の頭から、印を足しても入るいちばん長い所まで（入らなければ、期間は「…」だけ）。
+        let chars: Vec<char> = period.base.chars().collect();
+        (0..chars.len())
+            .rev()
+            .map(|n| marks(chars[..n].iter().collect::<String>() + "…"))
+            .find(|s| fits(s))
+            .unwrap_or_else(|| clip_text(&marks("…".to_owned()), size, max))
+    };
+    text(
+        pos2(o.x + left, o.y + 60.0),
+        Align2::LEFT_CENTER,
+        shown,
+        size,
+        theme::MUTE,
+    )
+}
+
+/// 見積もりの幅（[`estimate_width`]）が `max` を越える字は、終わりを「…」にして `max` に収める。
+fn clip_text(s: &str, size: f32, max: f32) -> String {
+    if estimate_width(s, size) <= max {
+        return s.to_owned();
+    }
+    let room = max - estimate_width("…", size);
+    let mut used = 0.0;
+    let mut out: String = s
+        .chars()
+        .take_while(|c| {
+            used += estimate_width(c.encode_utf8(&mut [0; 4]), size);
+            used <= room
+        })
+        .collect();
+    out.push('…');
+    out
 }
 
 /// 幅の札を置き（[`Bar::spans`]）、読めていない字の左の真ん中（画面の左上からの点）を返す。札は `seconds` の長さの字
 /// （[`span_text`]）で、絞りの札の左に右へ寄せて並べ、期間の字のいちばん長い形（`period_end` まで。呼ぶ側が測る）に届くなら、
-/// 2 段目（期間の字の下）に小さく並べる。`on` と同じ長さの札に下線を引く。帯の画面（窓の長さ）と移りの画面（日数）が使う。
+/// 2 段目（1 段目の期間の字の左の端の下）に小さく並べる。`on` と同じ長さの札に下線を引く。帯の画面（窓の長さ）と移りの画面（日数）が使う。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn span_chips(
     scene: &mut Scene,
@@ -424,7 +496,7 @@ pub(crate) fn span_chips(
     let (mut x, y, h, size) = if first_row {
         (right - total, 20.0, 30.0, 12.0)
     } else {
-        (420.0, 51.0, 18.0, 11.0)
+        (PERIOD_X, 51.0, 18.0, 11.0)
     };
     for (k, label) in labels.into_iter().enumerate() {
         let w = if first_row {
@@ -459,7 +531,7 @@ pub(crate) fn span_chips(
     }
     // 1 段目なら、字は期間の字の下。2 段目なら、札の右に札の真ん中の高さで。
     if first_row {
-        (420.0, 58.0)
+        (PERIOD_X, 58.0)
     } else {
         (x + 8.0, y + h / 2.0)
     }
@@ -600,8 +672,8 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
         local_to.clone()
     };
     let lang = input.lang;
-    let period_text = |to: &str| {
-        let period = lang.f(
+    let base_text = |to: &str| {
+        lang.f(
             "timeline-period",
             &[
                 ("repos", input.repos.len().into()),
@@ -609,22 +681,27 @@ pub fn layout(input: &Input<'_>, screen: Rect) -> Layout {
                 ("to", to.to_owned().into()),
                 ("offset", offset_text(input.offset).into()),
             ],
-        );
+        )
+    };
+    let with_marks = |text: String| {
         if input.truncated {
-            lang.f("with-truncated", &[("text", period.into())])
+            lang.f("with-truncated", &[("text", text.into())])
         } else {
-            period
+            text
         }
     };
-    let period = period_text(&to_text);
     // 幅の札の段は、日をまたぐ形（いちばん長い形）の期間の字で判じる（窓の長さを替えても、札が段を移らない）。
-    let period_end = 420.0 + estimate_width(&period_text(&local_to), 13.0);
+    let period_end = PERIOD_X + estimate_width(&with_marks(base_text(&local_to)), 13.0);
     out.bar = top_bar(
         &mut out.scene,
         &mut out.texts,
         screen,
         View::Timeline,
-        period,
+        Period {
+            base: base_text(&to_text),
+            marks: &with_marks,
+        },
+        period_end,
         input.chips,
         lang,
     );
