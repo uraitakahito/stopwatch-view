@@ -377,7 +377,7 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     let left = o.x + 30.0;
     let (lines, size) = legend_lines(&lang.t("trends-legend"), right - left);
     let step = size + 3.0;
-    let top = foot_y - step * (lines.len() - 1) as f32 / 2.0;
+    let top = foot_y - step * lines.len().saturating_sub(1) as f32 / 2.0;
     for (i, line) in lines.into_iter().enumerate() {
         texts.push(text(
             pos2(left, top + step * i as f32),
@@ -407,8 +407,11 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
 /// 図の見方（`legend`）を、見積もりの幅（[`estimate_width`]）で `max` に収まる行に分け、行と字の大きさを返す。[`LEGEND_SIZE`] で
 /// 収まれば 1 行のまま。収まらなければ、[`LEGEND_WRAPPED_SIZE`] にして、見方の区切り（` ・ ` か ` · `）で、長い方の行がいちばん
 /// 短くなる所で 2 行に折る（区切りは行の頭と終わりに残さない）。それでも入らない行（区切りが無ければ 1 行）は、終わりを「…」に
-/// して切る（[`clip_text`]）。
+/// して切る（[`clip_text`]）。「…」も入らないほど狭ければ、置かない（行が無い）。
 pub fn legend_lines(legend: &str, max: f32) -> (Vec<String>, f32) {
+    if max < estimate_width("…", LEGEND_SIZE) {
+        return (Vec::new(), LEGEND_SIZE);
+    }
     if estimate_width(legend, LEGEND_SIZE) <= max {
         return (vec![legend.to_owned()], LEGEND_SIZE);
     }

@@ -2091,6 +2091,9 @@ fn 図の見方は_入らなければ区切りで_2_行に折り_それでも入
         lines("線 = 日ごとの中ほど", 66.0),
         ("線 = 日ご…".to_owned(), 11.0)
     );
+    // 「…」も入らない幅（右の字が下の行をみな使う、ごく狭い画面）では置かない。
+    assert!(legend_lines(legend, 5.0).0.is_empty());
+    assert!(legend_lines(legend, -20.0).0.is_empty());
 }
 
 #[test]
