@@ -45,7 +45,7 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 引数は `/api/timelines` と同じ物と、`offset`（日の境の、UTC から東への分。日本の時刻なら `540`。既定は `0`。−840〜840）です。ただし、期間の長さは **90 日まで**です。計算は `crates/core/src/trends.rs` の純な関数です。
 
 - 8 日までの期間では、元の行は `/api/timelines` と同じ物（同じ控え）です。行の上限（20 000 行）で切れば `truncated: true` です。
-- 8 日より長い期間では、`ListRunTimelines` を 200 行ずつ頁の終わりまで読み、行を持たずに頁ごとに (repo, workflow, 日) へまとめます（行の上限で切りません。頁が 1000 に届けば、そこで切って `truncated: true`）。まとめた答えは、期間・repo・`offset` ごとに **5 分**控えます。
+- 8 日より長い期間では、`ListRunTimelines` を 200 行ずつ頁の終わりまで読み、行を持たずに頁ごとに (repo, workflow, 日) へまとめます（行の上限で切りません。1000 頁目を読んでも続きがあれば、そこで切って `truncated: true`）。まとめた答えは、期間・repo・`offset` ごとに **5 分**控えます。
 
 - 数えるのは、期間に始まり（`queuedAt`）、終わった試みだけです。走っている試みは数えません。
 - 日は、試みの始まりを `offset` 分ずらした地の日（`YYYY-MM-DD`）です。

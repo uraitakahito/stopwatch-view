@@ -10,7 +10,7 @@
 //! - 期間は `from` 以後、`to` より前（RFC 3339 の時刻）。長さは [`MAX_WINDOW_DAYS`] 日まで（`/api/trends` は
 //!   [`MAX_TREND_DAYS`] 日まで。長ければ 400）。
 //! - 行は [`crate::Config::max_rows`] まで（超えれば、そこで切って `truncated: true`）。ただし 8 日を越える `/api/trends` は、
-//!   行を持たずに頁を読むたびに日ごとにまとめるので、行の上限で切らない（頁の数が [`MAX_TREND_PAGES`] に届けば切る）。
+//!   行を持たずに頁を読むたびに日ごとにまとめるので、行の上限で切らない（[`MAX_TREND_PAGES`] 頁目を読んでも続きがあれば切る）。
 //! - 答えは控える（`cache.rs`）。8 日を越える `/api/trends` は、まとめた答えを、期間・repo・`offset` ごとに
 //!   [`crate::Config::long_trends_ttl`] の間控える。
 //! - 誤り: 問いの形が違えば 400、名指した run・repo が無ければ 404、actions-stopwatch が誤りを返した・答えを読めなければ 502、
@@ -280,7 +280,7 @@ fn repo_name(text: &str) -> bool {
 
 impl Api {
     /// 8 日を越える期間の移り: 頁を終わりまで読み、行を持たずに、頁ごとに (repo, workflow, 日) へまとめる（控えを使う。鍵は
-    /// 期間・repo・`offset`）。頁の数が [`MAX_TREND_PAGES`] に届けば、そこで切る（`truncated: true`）。
+    /// 期間・repo・`offset`）。[`MAX_TREND_PAGES`] 頁目を読んでも続きがあれば、そこで切る（`truncated: true`）。
     async fn read_long_trends(
         &self,
         window: &Window,
