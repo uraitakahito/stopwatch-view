@@ -30,7 +30,7 @@ release の image を、container ランタイムで動かします。Docker で
 | 名 | 中身 | 既定 |
 |---|---|---|
 | `STOPWATCH_VIEW_LISTEN` | 待ち受ける所。port を `0` にすると、空いた port を OS が選び、起動時の記録の行に出る | `127.0.0.1:8820`（image の中では `0.0.0.0:8820`。image の既定のままでよい） |
-| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の接続先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[画面が読む API](api.md)）が呼ばれた時に接続する（起動時には接続しない） | `http://127.0.0.1:8809`（container の外で動かす時だけ届く） |
+| `STOPWATCH_VIEW_UPSTREAM` | actions-stopwatch の API の接続先。`http://<host>:<port>` の形（host は英数字と `.`・`-`、port は 1〜65535。後ろの `/` 1 つは受ける。パス・`https://`・利用者の名は受けない）。画面が読むパス（[API の仕様](api.md)）が呼ばれた時に接続する（起動時には接続しない） | `http://127.0.0.1:8809`（container の外で動かす時だけ届く） |
 
 - container の中の `127.0.0.1` は container 自身で、host の port には届きません。container で動かす時は、actions-stopwatch の container の名で `STOPWATCH_VIEW_UPSTREAM=http://actions-stopwatch.box:8809` と書きます。名で引くための用意（Docker・Podman では network `actions-stopwatch`、Apple Container では DNS の domain `box`）は、actions-stopwatch の「[container の名前と DNS](https://uraitakahito.github.io/actions-stopwatch/run.html#container-の名前と-dns)」にあります。
 - actions-stopwatch は、`Host` が `127.0.0.1`・`localhost` でない要求を断ります。stopwatch-view は、送る `Host` をいつも `127.0.0.1` にするので、接続先に container の名を書いても断られません。

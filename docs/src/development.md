@@ -34,7 +34,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 
 | 所 | 中身 |
 |---|---|
-| `crates/server/` | server（package `stopwatch-view`・binary `stopwatch-view-server`）。`src/config.rs` 設定・`src/guard.rs` アクセス制御（パスごとの時間切れも）・`src/errors.rs` 断る答えの形と字・`src/lib.rs` パス（`/healthz` と、層の重ね方）と設定の既定・`src/web.rs` 画面を配るパス・`src/licenses.rs` 許しの文のパス（`/licenses/<名>`）・`src/api.rs` 画面が読むパス（`/api/…`。[画面が読む API](api.md)）・`src/upstream.rs` actions-stopwatch を呼ぶ所・`src/cache.rs` 読んだ答えの控え・`build.rs` build した画面（無ければ代わりの物）を埋め込む支度。試験の偽の actions-stopwatch は `tests/common/stopwatch.rs` |
+| `crates/server/` | server（package `stopwatch-view`・binary `stopwatch-view-server`）。`src/config.rs` 設定・`src/guard.rs` アクセス制御（パスごとのタイムアウトも）・`src/errors.rs` 断る答えの形と字・`src/lib.rs` パス（`/healthz` と、層の重ね方）と設定の既定・`src/web.rs` 画面を配るパス・`src/licenses.rs` 許しの文のパス（`/licenses/<名>`）・`src/api.rs` 画面が読むパス（`/api/…`。[API の仕様](api.md)）・`src/upstream.rs` actions-stopwatch を呼ぶ所・`src/cache.rs` 読んだ答えのキャッシュ・`build.rs` build した画面（無ければ代わりの物）を埋め込む支度。試験の偽の actions-stopwatch は `tests/common/stopwatch.rs` |
 | `crates/server/web-src/` | 画面の入口の HTML・style・画面を起動する script・tab の印（`index.html`・`app.css`・`boot.js`・`favicon.svg`）。inline の script・style は書かない（CSP が断る） |
 | `crates/server/web/` | build した画面（`stopwatch_view.js`・`stopwatch_view_bg.wasm`）。`ci/build-web.sh` が置く。**git には入れない** |
 | `crates/app/` | 画面（package `stopwatch-view-app`。egui）。`src/lib.rs` 画面（`App`。読む物を出し、答えを受ける）・`src/timeline.rs` タイムラインの置き方（答えと窓と大きさから板・形・字・当たりを作る純な関数）・`src/scene.rs` 光の段が描く物（形・板・面）・`src/light.rs` 光の段の並び・`src/light/*.wgsl` 段の shader・`src/light/run.rs` 段を GPU で動かす所（wasm の時だけ）・`src/bench.rs` 描く速さを測る入口・`src/theme.rs` 色・`src/filter.rs` 絞り（repo・workflow・結果）・`src/hash.rs` URL の `#` を読む・書く純な関数・`src/i18n.rs` 字の言葉（`locales/ja/main.ftl`・`locales/en/main.ftl` を埋め込む。Fluent）・`src/web.rs` ブラウザの入口（wasm の時だけ。同じ源の server を `ehttp` で読む・URL の `#`・`data-` の欄）。native でも build・test でき（`tests/screen.rs` は egui_kittest で部品を名で引く）、eframe・wasm-bindgen・bytemuck・ehttp は wasm の時だけの依存 |
@@ -93,7 +93,7 @@ shellcheck ci/*.sh               # ci/ の script の書き方
 
 `e2e/` は、画面を本物のブラウザ（Playwright の Chromium）で開く試験です。偽の actions-stopwatch（`e2e/stub.mjs`）と、同じ commit の `stopwatch-view-server` を、それぞれ `127.0.0.1:0` で起動し、起動時の行の `listen=` から port を読んで向けます（`e2e/playwright.config.ts`）。Node の版は `e2e/.node-version`、依存は `e2e/pnpm-lock.yaml` のとおりで、公開から 2 日たっていない版は入れません（`e2e/pnpm-workspace.yaml`）。
 
-- 見る物: 開くと console の誤りと CSP の違反が無く、run のバーを描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く・読めた後に actions-stopwatch の代わりが落ちる（`POST /__control/down`）と `data-state` が `stale` になる・`#` の `workflow=` で数の板の数が減る・絞りの札で一覧を開き Esc で閉じる・`lang=en` で英語（無ければブラウザの言葉）・見方を替えた後に戻ると前の見方。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
+- 見る物: 開くと console のエラーと CSP の違反が無く、run のバーを描く・canvas が 1 色の塗りつぶしでない・`/healthz` の `web` が `built`・run を押すと URL の `#` に `run=` を書く・読めた後に actions-stopwatch の代わりが落ちる（`POST /__control/down`）と `data-state` が `stale` になる・`#` の `workflow=` で数の板の数が減る・絞りの札で一覧を開き Esc で閉じる・`lang=en` で英語（無ければブラウザの言葉）・見方を替えた後に戻ると前の見方。画面は canvas 1 枚なので、`document.body` の `data-` の欄（[画面](screen.md)）を読みます。
 - 見本の行（`e2e/stub-data.json`）は、`e2e/make-stub-data.mjs` が決まった種の乱数で作り、repo に入れます（作り直すのは `cd e2e && pnpm stub-data`）。本物から取るのは数の形（repo・workflow・run の数・待ちと長さの分位・落ちた数・重なり）だけで、名と字はみな作り物です。時刻は終わりからの秒で持ち、`stub.mjs` が起動した時の今に合わせてずらします。
 - 公開の文書・README・PR に載せる写しは、e2e の作り物の相手（`e2e/stub.mjs`）から撮る。本物の相手の repo の名を写さない。
 - 起動する server は、既定では `cargo build` してから `target/debug/stopwatch-view-server` を使います。`STOPWATCH_VIEW_E2E_SERVER` で binary を、`STOPWATCH_VIEW_E2E_CHANNEL` で入っているブラウザ（`chrome` など）を指せます。Chromium は `pnpm exec playwright install --only-shell chromium` で入れます。
@@ -140,7 +140,7 @@ stopwatch-view は自分の定義を持たず、actions-stopwatch の定義（Sm
 - 生成した crate（`crates/actions-stopwatch-client/`）は repo に入れ、**手で直さない**。workspace の member ですが、既定の命令（`default-members`）の外で、clippy は掛けません（server の crate が引くので `cargo clippy` も見ますが、`ci/gen.sh` が `lib.rs` の頭に `#![allow(clippy::all)]` を足します）。fmt は `ci/gen.sh` が `rust-toolchain.toml` の rustfmt で整えた物を、`cargo fmt --all --check` が見ます。
 - `ci/gen.sh` は、作った crate の `Cargo.toml` の既定の features から TLS の client（`rustls`・`default-https-client`）を外し、`publish = false` を足します（呼ぶのは `http://` だけ。HTTP の client は server が渡す）。
 - 生成器の版は `model/smithy-build.json`（Maven の物）と `ci/gen.sh`（Smithy の CLI と digest）に書きます。作り方は actions-stopwatch の `ci/gen.sh` と同じです（Smithy の CLI は版と digest を固めて取る・Maven の物は公開から 2 日たった物だけ・jar は `model/smithy-lock.json` の一覧と sha1 で取る）。`ci/gen.sh` が要る物: `curl`・`unzip`・`jq`・`shasum` か（`sha256sum` と `sha1sum`）・`rustfmt`。
-- server が呼んでよい操作は、読む物だけです（[画面が読む API](api.md)）。
+- server が呼んでよい操作は、読む物だけです（[API の仕様](api.md)）。
 
 ### actions-stopwatch の版を上げる時
 

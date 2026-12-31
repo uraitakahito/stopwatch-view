@@ -1,4 +1,4 @@
-# 画面が読む API
+# API の仕様
 
 サーバーは、actions-stopwatch の API（`STOPWATCH_VIEW_UPSTREAM`。[セットアップと起動](run.md)）を読み、画面の形にして返すパスを 4 つ持ちます。どれも `GET`（と `HEAD`）だけで、アクセス制御の層（`Host` は `127.0.0.1` か `localhost` だけ）が前に掛かります。答えの型は `crates/core/src/api.rs` に置き、サーバーと画面が同じ型を使います。
 
@@ -44,8 +44,8 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 引数は `/api/timelines` と同じ物と、`offset`（日の境の、UTC から東への分。日本の時刻なら `540`。既定は `0`。−840〜840）です。ただし、期間の長さは **90 日まで**です。計算は `crates/core/src/trends.rs` の純な関数です。
 
-- 8 日までの期間では、元の行は `/api/timelines` と同じ物（同じ控え）です。行の上限（20 000 行）で切れば `truncated: true` です。
-- 8 日より長い期間では、`ListRunTimelines` を 200 行ずつ頁の終わりまで読み、行を持たずに頁ごとに (repo, workflow, 日) へまとめます（行の上限で切りません。1000 頁目を読んでも続きがあれば、そこで切って `truncated: true`）。まとめた答えは、期間・repo・`offset` ごとに **5 分**控えます。
+- 8 日までの期間では、元の行は `/api/timelines` と同じ物（同じキャッシュ）です。行の上限（20 000 行）で切れば `truncated: true` です。
+- 8 日より長い期間では、`ListRunTimelines` を 200 行ずつ頁の終わりまで読み、行を持たずに頁ごとに (repo, workflow, 日) へまとめます（行の上限で切りません。1000 頁目を読んでも続きがあれば、そこで切って `truncated: true`）。まとめた答えは、期間・repo・`offset` ごとに **5 分**キャッシュします。
 
 - 数えるのは、期間に始まり（`queuedAt`）、終わった試みだけです。走っている試みは数えません。
 - 日は、試みの始まりを `offset` 分ずらした地の日（`YYYY-MM-DD`）です。
@@ -54,11 +54,11 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 - `summaries` は (repo, workflow) ごとの、試みのある初めの日（`firstDay`）と終わりの日（`latestDay`）の比べです: 終わりの日の `latestCount`・`latestMedianDurationSeconds`・`latestMedianWaitSeconds` と、初めの日からの中央値の変わり（`durationChangePercent`・`waitChangePercent`。% で小数 1 桁）。どちらかの日の試みが 5 つより少ない・日が 1 つだけ・初めの日の値が 0 なら、変わりは `null` です（待ちの変わりは、試みの数の代わりに `waitCount` で見ます）。
 - `truncated` は、元の行を切ったか（8 日までは行の上限、より長ければ頁の上限）です。
 
-## 控え
+## キャッシュ
 
-読んだ答えは、memory の中に **30 秒**控えます（サーバーを再起動すれば消えます）。鍵は、パスと、そろえた引数（時刻は UTC にした値）です。`/api/timelines` と 8 日までの `/api/trends` は、同じ期間と repo なら同じ控えを使います（8 日より長い `/api/trends` は、上のとおり 5 分）。同じ鍵の要求が同時に来たら、actions-stopwatch に要求を送るのは 1 つだけで、ほかはその答えを待ちます。取得できなかった時は控えません。
+読んだ答えは、memory の中に **30 秒**キャッシュします（サーバーを再起動すれば消えます）。鍵は、パスと、そろえた引数（時刻は UTC にした値）です。`/api/timelines` と 8 日までの `/api/trends` は、同じ期間と repo なら同じキャッシュを使います（8 日より長い `/api/trends` は、上のとおり 5 分）。同じ鍵の要求が同時に来たら、actions-stopwatch に要求を送るのは 1 つだけで、ほかはその答えを待ちます。取得できなかった時はキャッシュしません。
 
-## 時間切れ
+## タイムアウト
 
 | パス | 長さ |
 |---|---|
@@ -68,15 +68,15 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 actions-stopwatch への 1 回の要求は、8 秒まで待ちます（actions-stopwatch は 5 秒で諦めて答えます）。送り直しはしません。
 
-## 誤り
+## エラー
 
-誤りの答えは、アクセス制御の層が断る答えと同じ形です: header `X-Amzn-Errortype` に型の名、本文は `{"message": 日本語の字, "code": 字の鍵, "values": 差し込む値}`。
+エラーの答えは、アクセス制御の層が断る答えと同じ形です: header `X-Amzn-Errortype` に型の名、本文は `{"message": 日本語の字, "code": 字の鍵, "values": 差し込む値}`。
 
 | 状態 | 型 | `code` | いつ |
 |---|---|---|---|
 | 400 | `ValidationException` | `errors.query.time`・`errors.query.order`・`errors.query.window`・`errors.query.repo`・`errors.query.offset`・`errors.query.runId` | 引数の形が違う（時刻でない・`from` が `to` より前でない・8 日（`/api/trends` は 90 日）より長い・repo の形が違う・`offset` が整数でないか ±840 の外・run の id が 1 以上の整数でない） |
 | 404 | `NotFound` | `errors.notFound.run`・`errors.notFound.repo` | 名指した run・repo が actions-stopwatch に無い |
-| 502 | `BadGateway` | `errors.upstream.status`（`values.n` に actions-stopwatch の状態の code）・`errors.upstream.unreadable` | actions-stopwatch が誤りを返した・答えを読めない |
-| 503 | `Unavailable` | `errors.upstream.unreachable`・`errors.upstream.busy`・`errors.tooSlow.seconds` | actions-stopwatch に届かない・答えが来ない・混んでいる（503）・パスの時間切れ |
+| 502 | `BadGateway` | `errors.upstream.status`（`values.n` に actions-stopwatch の状態の code）・`errors.upstream.unreadable` | actions-stopwatch がエラーを返した・答えを読めない |
+| 503 | `Unavailable` | `errors.upstream.unreachable`・`errors.upstream.busy`・`errors.tooSlow.seconds` | actions-stopwatch に届かない・答えが来ない・混んでいる（503）・パスのタイムアウト |
 
 actions-stopwatch からデータを取得できなかった時は、サーバーの記録（stdout）に、操作の名と訳を 1 行残します。答えには、決まった字だけを出します。
