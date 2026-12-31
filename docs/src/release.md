@@ -13,7 +13,7 @@ image は public で、だれでも取って中を見られます。**出すの�
 - 出した tag は打ち直しません（digest が変わり、書き留めた値と合わなくなります）。直す時は、次の版を出します。
 - **rc**: tag に `-rc.` の付く物（`v<版>-rc.<n>`。`Cargo.toml` の版も `CHANGELOG.md` の節も `<版>-rc.<n>`）は、GitHub の pre-release にします。作り方と確かめは、ほかの tag と同じです。
 - image は `Containerfile` で作ります（build の段で、画面を WebAssembly にし（`ci/build-web.sh`）、それを埋め込んだ server の crate `crates/server`（package `stopwatch-view`）の binary `stopwatch-view-server` を作って、`/stopwatch-view-server` に置きます）。確かめは `ci/smoke-image.sh <image>`。
-- **戻す時**: 前の版の image で起こし直すだけです（data を持たないので、戻す物はありません。[セットアップと起動](run.md) の「戻す」）。
+- **戻す時**: 前の版の image で起動し直すだけです（data を持たないので、戻す物はありません。[セットアップと起動](run.md) の「戻す」）。
 - **機微な物が出てしまった時**: GitHub の package の画面で、その版を消します。秘密なら、すぐ替えます（消しても、pull した人の手元には残る前提で動きます）。直して次の版を出し、`ci/` の決まりに、同じ物を止める形を足します。
 - **置いた時から public**: この repo は public で、image に repo を指す label を付けて置くので、package は初めの release から、だれでも pull できる見込みです。人が見られるのは、tag を打つ前だけです。だから、3 の確かめを push の前に置いてあり、決まりを緩める PR（`ci/` の file・`.dockerignore`・`Containerfile`）は、よく見てから merge します。
 
@@ -40,7 +40,7 @@ image は外に出す物なので、入ってよい物を決めてあり、CI（
 | 許しの文（`/licenses`） | 第三者の crate の一覧（server の `stopwatch-view-server.third-party.txt` と、画面の wasm の `stopwatch-view-web.third-party.txt`。cargo-about が build の段で `Cargo.lock` から作る）・Rust の std とその依存の `rust-std-COPYRIGHT.html`・static に入る musl libc の `musl-COPYRIGHT`・LICENSE の file も authors も持たない crate の著作権の行の `third-party-holders.txt`・stopwatch-view の `stopwatch-view-LICENSE` | `about.toml`・`about.hbs`・`licenses/`・`ci/check-licenses.sh` |
 | 設定 | 環境変数は待ち受けの 1 つだけ（接続先は、動かす時に渡す）。label は `org.opencontainers.image.source`・`version`・`revision` だけ。開ける port は 8820 だけ | `ci/check-image.sh` の頭 |
 | binary の中の字 | home の path・mail の形・秘密の鍵や token の頭が無い。gitleaks も掛ける（source にも） | `ci/scan-binary.sh`・`ci/strings-deny.txt`・`ci/strings-allow.txt` |
-| 動くか | 空の image の中で起き、`/healthz` の `web` が `built` で、断るべき物を断り、止める合図で終わって起こし直せる | `ci/smoke-image.sh <image>` |
+| 動くか | 空の image の中で起動し、`/healthz` の `web` が `built` で、断るべき物を断り、止める合図で終わって再起動できる | `ci/smoke-image.sh <image>` |
 
 - build に秘密は要りません。`Containerfile` に `ARG` を書かず、`--build-arg`・`--secret` を使いません。label は、release の workflow が `--label` で付ける 3 つだけです。
 - 出どころの記録（provenance・SBOM）は付けません。付ける時は、中身を見てからにします。
