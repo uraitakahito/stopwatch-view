@@ -26,7 +26,9 @@ use crate::View;
 use crate::i18n::Lang;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
-use crate::timeline::{Bar, Chips, LAPTOP, Text, offset_text, span_chips, stamp, text, top_bar};
+use crate::timeline::{
+    Bar, Chips, LAPTOP, PERIOD_X, Text, offset_text, span_chips, stamp, text, top_bar,
+};
 
 /// 既定で出す札の数（3 列なら 3 段）。
 pub const TOP_CARDS: usize = 9;
@@ -202,13 +204,14 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
             ("day", "00-00".into()),
         ],
     );
-    let period_end = 420.0 + estimate_width(&widest, 13.0);
+    let period_end = PERIOD_X + estimate_width(&widest, 13.0);
     let mut bar = top_bar(
         &mut scene,
         &mut texts,
         screen,
         View::Trends,
         period,
+        period_end,
         input.chips,
         lang,
     );

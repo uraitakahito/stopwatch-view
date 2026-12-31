@@ -857,6 +857,89 @@ fn 札の段は窓の長さで替わらず_英語の長い字でも_2_段目で�
 }
 
 #[test]
+fn 期間の字は_どの幅でも上の段の札に重ならず_狭い画面では_2_段目の左に置く() {
+    // 帯と移りの画面、日本語と英語、repo で絞った時（絞りの札が広い）で。期間の字は、描いた字の所（accesskit）で見る。
+    let cases = [
+        ("", "2 repo ・ 12-17 10:00〜16:00（UTC+9）"),
+        ("#lang=en", "2 repos · 12-17 10:00–16:00 (UTC+9)"),
+        (
+            "#repo=example/alpha",
+            "1 repo ・ 12-17 10:00〜16:00（UTC+9）",
+        ),
+        ("#view=trends", "2 repo ・ 7 日（12-10〜12-17・UTC+9）"),
+        (
+            "#view=trends&lang=en",
+            "2 repos · 7 days (12-10–12-17 · UTC+9)",
+        ),
+    ];
+    for (hash, label) in cases {
+        for width in [
+            1000.0, 1100.0, 1200.0, 1300.0, 1400.0, 1600.0, 1700.0, 1920.0,
+        ] {
+            let at = format!("{hash} {width}");
+            let harness = harness(loaded_all(hash), width, 960.0);
+            let bar = match harness.state().view() {
+                View::Timeline => harness.state().layout().bar,
+                View::Trends => trends_layout(&harness).bar,
+            };
+            let period = harness.query_by_label(label).expect(&at).rect();
+            let others = bar.tabs.iter().chain(&bar.chips).chain(&bar.spans);
+            for r in others.chain([&bar.lang]) {
+                assert!(!period.intersects(*r), "{at}: {period:?} {r:?}");
+            }
+            // 1 段目なら見方の札の右、2 段目なら名の下（見方の札の下の端より下）。
+            let top = bar.tabs[0].min.y - 18.0;
+            if period.center().y < top + 40.0 {
+                assert!(period.min.x > bar.tabs[1].max.x, "{at}");
+            } else {
+                assert!(period.min.x < bar.tabs[0].min.x, "{at}");
+                assert!(period.min.y >= bar.tabs[0].max.y - 1.0, "{at}");
+            }
+        }
+    }
+    // 1000 点の帯の画面は、2 段目の左。1600 点は 1 段目（替わらない）。
+    let place = |width| {
+        let harness = harness(loaded_all(""), width, 960.0);
+        let label = "2 repo ・ 12-17 10:00〜16:00（UTC+9）";
+        let period = harness.query_by_label(label).unwrap().rect();
+        (period, harness.state().layout().bar)
+    };
+    let (narrow, bar) = place(1000.0);
+    assert!(narrow.max.x < bar.spans[0].min.x && narrow.min.y > bar.chips[0].center().y);
+    let (wide, bar) = place(1600.0);
+    assert!(wide.min.x > bar.tabs[1].max.x && wide.center().y < bar.chips[0].max.y);
+}
+
+#[test]
+fn 狭い画面で_2_段目に入らない長い期間の字は_終わりを切って幅の札に重ねない() {
+    // 行の上限で切った印の付いた期間の字（日本語と英語）は、1000 点の 2 段目の左に入らない。
+    let rows = rows();
+    let repos = vec![ALPHA.to_owned(), BETA.to_owned()];
+    let (appearing, lines) = (HashMap::new(), HashMap::new());
+    let window = Window {
+        from: NOW - 6 * 3600,
+        to: NOW,
+    };
+    for lang in [Lang::Ja, Lang::En] {
+        let input = Input {
+            truncated: true,
+            lang,
+            ..timeline_input(&rows, &repos, window, &appearing, &lines)
+        };
+        let placed = layout(&input, Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0)));
+        let period = placed
+            .texts
+            .iter()
+            .find(|t| t.text.starts_with("2 repo"))
+            .expect("期間の字");
+        assert!(period.text.ends_with('…'), "{}", period.text);
+        let right = period.pos.x + estimate_width(&period.text, period.size);
+        assert!(right < placed.bar.spans[0].min.x, "{}", period.text);
+        assert!(period.pos.x < placed.bar.tabs[0].min.x);
+    }
+}
+
+#[test]
 fn 窓を掴んで動かした後に幅の札を押すと_今に付いて動く窓に戻り_url_から_from_to_を外す() {
     let mut harness = harness(loaded(""), 1600.0, 960.0);
     let lanes = harness.state().layout().lanes;
