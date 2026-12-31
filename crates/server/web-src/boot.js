@@ -12,7 +12,7 @@ try {
   console.error(error);
   canvas.hidden = true;
   const message = document.getElementById('message');
-  message.textContent = `画面を起こせません: ${error?.message ?? error}`;
+  message.textContent = `画面を起動できません: ${error?.message ?? error}`;
   message.hidden = false;
   document.body.dataset.state = 'error';
 }

@@ -129,7 +129,7 @@ STOPWATCH_VIEW_LISTEN=127.0.0.1:18820 cargo run --bin stopwatch-view-server
 
 ブラウザで `http://127.0.0.1:18820/` を開くと、今に終わる 6 時間のタイムラインが出ます（[画面](screen.md)）。止めるのは Ctrl-C です。
 
-`ci/build-web.sh` を流さずに起動すると、画面の代わりの物が埋め込まれ、ブラウザには「画面を起こせません」の字が出ます。`/healthz` の `web` の欄で、どちらかが分かります（`built` か `placeholder`）。
+`ci/build-web.sh` を流さずに起動すると、画面の代わりの物が埋め込まれ、ブラウザには「画面を起動できません」の字が出ます。`/healthz` の `web` の欄で、どちらかが分かります（`built` か `placeholder`）。
 
 ```sh
 curl -s http://127.0.0.1:18820/healthz

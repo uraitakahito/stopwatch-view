@@ -71,7 +71,7 @@ impl WebHandle {
                 Box::new(move |cc| {
                     theme::apply(&cc.egui_ctx);
                     // eframe の wgpu は、描き手を取れなければ画面そのものを起こさない。だから wasm では、いつも在る。
-                    // 字は、起こせない時に boot.js の「画面を起こせません: 」の後ろに出る（技術の字として英語で書く）。
+                    // 字は、起こせない時に boot.js の「画面を起動できません: 」の後ろに出る（技術の字として英語で書く）。
                     let state = cc
                         .wgpu_render_state
                         .as_ref()
