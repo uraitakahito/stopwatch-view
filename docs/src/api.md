@@ -13,9 +13,9 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 ## レスポンスの形式
 
-- JSON の欄の名は camelCase です。
+- JSON のフィールド名は camelCase です。
 - 時刻は RFC 3339 の字（UTC。`2026-12-01T00:00:00Z`）です。無い時は `null` です。
-- 長さは整数の秒で、欄の名の終わりが `Seconds` です（GitHub の時刻は秒までなので、秒より細かくしません）。
+- 長さは整数の秒で、フィールド名の終わりが `Seconds` です（GitHub の時刻は秒までなので、秒より細かくしません）。
 - `status`・`conclusion`・`event` などの字は、actions-stopwatch のレスポンスの字（GitHub の語）をそのまま渡します。
 - workflow は file の path（`.github/workflows/build.yml`）です。actions-stopwatch は workflow の名を持ちません。
 
@@ -38,7 +38,7 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 ## `GET /api/runs/{id}`
 
-`id` は GitHub の run の id（1 以上の整数）です。`attempts` は、試みをみな番号の順に並べた物で、それぞれに `/api/timelines` の行と同じ欄と、`jobs` が付きます。job ごとに: `id`・`name`・`status`・`conclusion`・`carriedOver`（前の試みから引き継いだだけの job か）・`runner`・`queuedAt`（runner を待ち始めた時）・`startedAt`・`finishedAt`・`waitSeconds`（runner を待った秒）・`steps`。step ごとに: `number`・`name`・`status`・`conclusion`・`startedAt`・`finishedAt`。
+`id` は GitHub の run の id（1 以上の整数）です。`attempts` は、試みをみな番号の順に並べた物で、それぞれに `/api/timelines` の行と同じフィールドと、`jobs` が付きます。job ごとに: `id`・`name`・`status`・`conclusion`・`carriedOver`（前の試みから引き継いだだけの job か）・`runner`・`queuedAt`（runner を待ち始めた時）・`startedAt`・`finishedAt`・`waitSeconds`（runner を待った秒）・`steps`。step ごとに: `number`・`name`・`status`・`conclusion`・`startedAt`・`finishedAt`。
 
 ## `GET /api/trends`
 
