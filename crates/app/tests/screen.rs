@@ -1831,7 +1831,7 @@ fn 移りの札を押すと移りの画面になり_数の多い順に上から_
         "2 repo ・ 7 日（12-10〜12-17・UTC+9）",
         // いちばん多いのは alpha の build.yml（日に 18 本）。終わりの日（12-17）の中ほどは 60 + 80 = 2分20秒。
         "2分20秒",
-        "待ち 中ほど 13秒",
+        "runner 待ち 13秒（中央値）",
         "ほか 3 個 ▾",
         "12-10",
         "12-17",
@@ -1889,7 +1889,18 @@ fn 札の図の決まり() {
     assert!(placed.scene.areas.iter().all(|a| a.points.len() == 16));
     // 落ちた日（12-14）の「×」は札ごとに 1 つ。
     assert_eq!(placed.texts.iter().filter(|t| t.text == "×").count(), 8);
-    assert_eq!(placed.texts.iter().filter(|t| t.text == "待ち").count(), 8);
+    // 図の右の「runner 待ち」の札は札ごとに 1 つ。札の y は終わりの日の待ちの点線の端で、縦は run の秒と同じ目盛りなので、
+    // 待ちの方が短い日（作り物は全ての日）は、終わりの日の run の秒の点より下（y が大きい）。
+    let labels: Vec<_> = placed
+        .texts
+        .iter()
+        .filter(|t| t.text == "runner 待ち")
+        .collect();
+    assert_eq!(labels.len(), 8);
+    for (card, label) in labels.iter().enumerate() {
+        let last = placed.points[card * 8 + 7].rect.center();
+        assert!(label.pos.y > last.y, "{card}: {:?} {last:?}", label.pos);
+    }
     // 点の当たりは、その日の答え。
     let p = placed.points[0];
     assert_eq!(placed.point(p.rect.center()), Some(p.day));
@@ -2051,6 +2062,39 @@ fn 推移の下の行の図の見方は_どの幅でも送りの字と_ほか_n_
                 if width == 1920.0 {
                     assert_eq!(lines.len(), 1, "{at}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn 推移の図の右の_runner_待ちの札は_どの幅でも言葉でも札の板の内に収まる() {
+    // 字の所は、描いた字の所（accesskit）で見る（幅の見積もりで測ると、作りの写しになる）。
+    for (hash, label) in [
+        ("#view=trends", "runner 待ち"),
+        ("#view=trends&lang=en", "runner wait"),
+    ] {
+        for width in [1000.0, 1300.0, 1301.0, 1920.0] {
+            let at = format!("{hash} {width}");
+            let harness = harness(loaded_all(hash), width, 960.0);
+            let placed = trends_layout(&harness);
+            let drawn: Vec<Rect> = harness
+                .query_all_by_label(label)
+                .map(|node| node.rect())
+                .collect();
+            assert_eq!(drawn.len(), placed.drawn, "{at}");
+            for rect in drawn {
+                let card = placed
+                    .scene
+                    .panels
+                    .iter()
+                    .find(|p| p.rect.contains(rect.left_center()))
+                    .expect(&at);
+                assert!(
+                    rect.max.x <= card.rect.max.x - 8.0,
+                    "{at}: {rect:?} {:?}",
+                    card.rect
+                );
             }
         }
     }

@@ -90,7 +90,7 @@ day-tooltip-duration = median { $median } · slowest 10% { $p90 }
 day-tooltip-count = { $n ->
         [one] { $n } run
        *[other] { $n } runs
-    } · median wait { $wait } · { $failures } failed
+    } · median runner wait { $wait } · { $failures } failed
 day-tooltip-open = Click to open this day in the timeline
 
 ## Trends
@@ -103,13 +103,13 @@ trends-period-empty = { $days } days
 trends-none = No runs finished in these { $days } days
 trends-none-repo = No runs of this repo finished in these { $days } days
 trends-none-workflow = No runs of this workflow finished in these { $days } days
-trends-legend = line = daily median run time · band = up to the slowest 10% (p90) · hollow dot = fewer than 5 runs that day · dotted = median wait · × = failed
+trends-legend = line = daily median run time · band = up to the slowest 10% (p90) · hollow dot = under 5 runs that day · dotted = median runner wait · × = failed
 cards-less = Back to the top { $n } ▴
 cards-more = { $n } more ▾
 cards-range = { $first }–{ $last } of { $n } (scroll to move)
 change-since = { $change } (vs { $since })
-median-wait = median wait { $d }
-wait-label = wait
+median-wait = runner wait { $d } (median)
+wait-label = runner wait
 
 ## Run panel
 

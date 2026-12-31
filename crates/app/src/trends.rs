@@ -8,8 +8,9 @@
 //! - (repo, workflow) ごとにガラスの札 1 枚。期間の試みの数の多い順に、既定は上から [`TOP_CARDS`] 枚（幅が [`LAPTOP`] 点より
 //!   広ければ 3 列、以下なら 2 列）。下の「ほか N 個 ▾」で、みなを出す。入りきらない段は、ホイールで 1 段ずつ送る。
 //! - 札: repo の名（小さく）と workflow の file の名、大きな数（終わりの日の run の秒の中ほど）、その下に初めの日からの変わり
-//!   （`▲ +12.3 %`。色だけで分けない）と「待ち 中ほど 9秒」。図: 日ごとの run の秒の中ほどの線と点（試みが 5 つより少ない日は
-//!   中抜きの点）、その後ろに遅い 1 割（p90）までの淡い面、待ちの中ほどの細い琥珀色の点線（縦は待ちだけの上の端。右に「待ち」）、
+//!   （`▲ +12.3 %`。色だけで分けない）と「runner 待ち 9秒（中央値）」。図: 日ごとの run の秒の中ほどの線と点（試みが 5 つより
+//!   少ない日は中抜きの点）、その後ろに遅い 1 割（p90）までの淡い面、runner 待ちの中ほどの細い琥珀色の点線（縦は run の秒と同じ
+//!   目盛り。run の秒は待ちを含むので、点線はふつう線より下に来る。右に「runner 待ち」）、
 //!   下に日の目盛り（初めと終わりに `MM-DD`）と、落ちた試みの在る日の「×」。
 //! - 点を押すと、その日（その地の 00:00〜24:00）を窓にして、その repo に絞った帯の画面へ。
 //! - 札は、repo と workflow の絞りに合う物だけ（結果では絞らない。上の段の結果の札は淡い）。
@@ -40,12 +41,15 @@ pub const TOP_CARDS: usize = 9;
 const TOP: f32 = 72.0;
 const FOOT: f32 = 40.0;
 
-/// 札の内の余白（点）と、右に「待ち」を書く幅。
+/// 札の内の余白（点）。
 const PAD: f32 = 20.0;
 /// 下の行の図の見方の字の大きさ（1 行の時と、2 行に折った時）。
 const LEGEND_SIZE: f32 = 11.0;
 const LEGEND_WRAPPED_SIZE: f32 = 10.0;
-const WAIT_LABEL: f32 = 30.0;
+/// 図の右の「runner 待ち」の札の字の大きさと、図の右の端から札までの間（点）。図の右に取る幅は、間と札の字の見積もりの幅
+/// （[`estimate_width`]。言葉で幅が違う）。
+const WAIT_LABEL_SIZE: f32 = 10.0;
+const WAIT_LABEL_GAP: f32 = 6.0;
 
 /// 変わりに色を付ける境（%）。これより小さい変わりは、控えめな字の色。
 const CHANGE_COLOR: f64 = 10.0;
@@ -513,9 +517,13 @@ fn card(
     ));
 
     // ---- 図 ----
+    let wait_label = lang.t("wait-label");
     let chart = Rect::from_min_max(
         pos2(rect.min.x + PAD, rect.min.y + 100.0),
-        pos2(rect.max.x - PAD - WAIT_LABEL, rect.max.y - 40.0),
+        pos2(
+            rect.max.x - PAD - WAIT_LABEL_GAP - estimate_width(&wait_label, WAIT_LABEL_SIZE),
+            rect.max.y - 40.0,
+        ),
     );
     if chart.height() < 12.0 || slots.is_empty() {
         return;
@@ -567,7 +575,12 @@ fn card(
     let top = nice_ceiling(
         present
             .iter()
-            .map(|(_, d, _)| d.p90_duration_seconds.max(d.median_duration_seconds))
+            .map(|(_, d, _)| {
+                // 待ちの分からない試みの混じる日は、待ちの中ほどが run の秒の中ほどを越えうるので、上の端に入れる。
+                d.p90_duration_seconds
+                    .max(d.median_duration_seconds)
+                    .max(d.median_wait_seconds.unwrap_or(0))
+            })
             .max()
             .unwrap_or(0),
     ) as f32;
@@ -589,27 +602,11 @@ fn card(
             color: [r, g, b, 0.16],
         });
     }
-    // 待ちの中ほどの点線（縦は、待ちだけの上の端）。
-    let waits: Vec<Pos2> = {
-        let most = nice_ceiling(
-            present
-                .iter()
-                .filter_map(|(_, d, _)| d.median_wait_seconds)
-                .max()
-                .unwrap_or(0),
-        ) as f32;
-        present
-            .iter()
-            .filter_map(|(slot, d, _)| {
-                d.median_wait_seconds.map(|v| {
-                    pos2(
-                        x_of(*slot),
-                        chart.max.y - chart.height() * (v as f32 / most).min(1.0),
-                    )
-                })
-            })
-            .collect()
-    };
+    // runner 待ちの中ほどの点線（縦は run の秒と同じ目盛り。run の秒は待ちを含むので、ふつう線より下に来る）。
+    let waits: Vec<Pos2> = present
+        .iter()
+        .filter_map(|(slot, d, _)| d.median_wait_seconds.map(|v| pos2(x_of(*slot), y_of(v))))
+        .collect();
     for pair in waits.windows(2) {
         dotted(scene, pair[0], pair[1]);
     }
@@ -625,10 +622,10 @@ fn card(
             ));
         }
         texts.push(text(
-            pos2(chart.max.x + 6.0, last.y),
+            pos2(chart.max.x + WAIT_LABEL_GAP, last.y),
             Align2::LEFT_CENTER,
-            lang.t("wait-label"),
-            10.0,
+            wait_label,
+            WAIT_LABEL_SIZE,
             theme::AMBER,
         ));
     }

@@ -67,8 +67,8 @@ unknown = 分からない
 still-running = { $d }（続いている）
 run-tooltip = 待ち { $wait } ・ 長さ { $length } ・ { $result }
 run-head = { $result } ・ 待ち { $wait } ・ 長さ { $length }
-day-tooltip-duration = 中ほど { $median } ・ 遅い 1 割 { $p90 }
-day-tooltip-count = { $n } 本 ・ 待ちの中ほど { $wait } ・ 落ちた { $failures } 本
+day-tooltip-duration = 中央値 { $median } ・ 遅い 1 割 { $p90 }
+day-tooltip-count = { $n } 本 ・ runner 待ちの中央値 { $wait } ・ 落ちた { $failures } 本
 day-tooltip-open = 押すと、この日のタイムラインへ
 
 ## 所要時間の推移
@@ -78,13 +78,13 @@ trends-period-empty = { $days } 日
 trends-none = この { $days } 日に終わった run はありません
 trends-none-repo = この repo には、この { $days } 日に終わった run がありません
 trends-none-workflow = この workflow には、この { $days } 日に終わった run がありません
-trends-legend = 線 = 日ごとの run の秒の中ほど ・ 面 = 遅い 1 割（p90）まで ・ 中抜きの点 = その日の run が 5 本より少ない ・ 点線 = 待ちの中ほど ・ × = 落ちた
+trends-legend = 線 = 日ごとの run の秒の中央値 ・ 面 = 遅い 1 割（p90）まで ・ 中抜きの点 = その日の run が 5 本より少ない ・ 点線 = runner 待ちの中央値 ・ × = 落ちた
 cards-less = 上から { $n } 個に戻す ▴
 cards-more = ほか { $n } 個 ▾
 cards-range = { $first }〜{ $last } 個目 / { $n } 個（ホイールで送る）
 change-since = { $change }（{ $since } 比）
-median-wait = 待ち 中ほど { $d }
-wait-label = 待ち
+median-wait = runner 待ち { $d }（中央値）
+wait-label = runner 待ち
 
 ## run の板
 
