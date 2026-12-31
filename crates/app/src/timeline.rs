@@ -452,7 +452,7 @@ fn place_period(o: Pos2, period: Period<'_>, period_end: f32, chips_x: f32) -> T
 }
 
 /// 見積もりの幅（[`estimate_width`]）が `max` を越える字は、終わりを「…」にして `max` に収める。
-fn clip_text(s: &str, size: f32, max: f32) -> String {
+pub(crate) fn clip_text(s: &str, size: f32, max: f32) -> String {
     if estimate_width(s, size) <= max {
         return s.to_owned();
     }
