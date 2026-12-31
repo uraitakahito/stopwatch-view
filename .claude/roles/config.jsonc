@@ -64,7 +64,7 @@
     // GitHub Actions の run と job を見せる画面のサーバー（stopwatch-view の container）。止めると、CEO が開いている画面が出なくなる。
     // data も volume も持たないので、起こし直しても失う物は無い。起こす・止める・版を上げるのは、heptascope と同じ
     // 「TPM に相談」（guard: tpm。DevOps Engineer メンバーだけが打てる）。
-    // 起こし方は docs の「動かす」（docs/src/run.md）。
+    // 起こし方は docs の「セットアップと起動」（docs/src/run.md）。
     // roster の guard の当て方（roster の docs-site の設定のページの「環境の手続き」）のうち、要るところだけ:
     // - 項目は命令の語で当てる。間に旗や値が挟まってもよい（container rm -f stopwatch-view・container stop -t 5 stopwatch-view も
     //   container rm stopwatch-view・container stop stopwatch-view の項目で当たる）。container の命令の旗はそろえてから当てるので、

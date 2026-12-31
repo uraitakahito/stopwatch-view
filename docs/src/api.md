@@ -1,6 +1,6 @@
 # 画面が読む API
 
-サーバーは、actions-stopwatch の API（`STOPWATCH_VIEW_UPSTREAM`。[動かす](run.md)）を読み、画面の形にして返すパスを 4 つ持ちます。どれも `GET`（と `HEAD`）だけで、アクセス制御の層（`Host` は `127.0.0.1` か `localhost` だけ）が前に掛かります。答えの型は `crates/core/src/api.rs` に置き、サーバーと画面が同じ型を使います。
+サーバーは、actions-stopwatch の API（`STOPWATCH_VIEW_UPSTREAM`。[セットアップと起動](run.md)）を読み、画面の形にして返すパスを 4 つ持ちます。どれも `GET`（と `HEAD`）だけで、アクセス制御の層（`Host` は `127.0.0.1` か `localhost` だけ）が前に掛かります。答えの型は `crates/core/src/api.rs` に置き、サーバーと画面が同じ型を使います。
 
 | パス | 中身 | 読む actions-stopwatch の操作 |
 |---|---|---|
@@ -56,7 +56,7 @@ actions-stopwatch は読むだけです。呼ぶ側の crate には repo を足�
 
 ## 控え
 
-読んだ答えは、memory の中に **30 秒**控えます（サーバーを起こし直せば消えます）。鍵は、パスと、そろえた引数（時刻は UTC にした値）です。`/api/timelines` と 8 日までの `/api/trends` は、同じ期間と repo なら同じ控えを使います（8 日より長い `/api/trends` は、上のとおり 5 分）。同じ鍵の要求が同時に来たら、actions-stopwatch に要求を送るのは 1 つだけで、ほかはその答えを待ちます。取得できなかった時は控えません。
+読んだ答えは、memory の中に **30 秒**控えます（サーバーを再起動すれば消えます）。鍵は、パスと、そろえた引数（時刻は UTC にした値）です。`/api/timelines` と 8 日までの `/api/trends` は、同じ期間と repo なら同じ控えを使います（8 日より長い `/api/trends` は、上のとおり 5 分）。同じ鍵の要求が同時に来たら、actions-stopwatch に要求を送るのは 1 つだけで、ほかはその答えを待ちます。取得できなかった時は控えません。
 
 ## 時間切れ
 
