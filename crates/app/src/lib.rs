@@ -1844,7 +1844,7 @@ fn put(ui: &mut egui::Ui, t: &Text) {
     );
 }
 
-/// 移りの図の点の中身（重ねた時）: 日・試みの数・run の秒の中ほどと遅い 1 割・待ちの中ほど・落ちた数。
+/// 移りの図の点の中身（重ねた時）: 日・試みの数・run の秒の中央値と遅い 1 割・runner 待ちの中央値・落ちた数。
 fn day_tooltip(ui: &mut egui::Ui, day: &TrendDay, lang: Lang) {
     ui.label(RichText::new(format!("{} ・ {}", short(&day.workflow), day.day)).color(theme::MUTE));
     ui.label(lang.f(

@@ -1831,7 +1831,7 @@ fn 移りの札を押すと移りの画面になり_数の多い順に上から_
         "2 repo ・ 7 日（12-10〜12-17・UTC+9）",
         // いちばん多いのは alpha の build.yml（日に 18 本）。終わりの日（12-17）の中ほどは 60 + 80 = 2分20秒。
         "2分20秒",
-        "待ち 中ほど 13秒",
+        "runner 待ち 13秒（中央値）",
         "ほか 3 個 ▾",
         "12-10",
         "12-17",
@@ -1889,7 +1889,33 @@ fn 札の図の決まり() {
     assert!(placed.scene.areas.iter().all(|a| a.points.len() == 16));
     // 落ちた日（12-14）の「×」は札ごとに 1 つ。
     assert_eq!(placed.texts.iter().filter(|t| t.text == "×").count(), 8);
-    assert_eq!(placed.texts.iter().filter(|t| t.text == "待ち").count(), 8);
+    // 図の右の「runner 待ち」の札は札ごとに 1 つ。札の y は終わりの日の待ちの点線の端で、縦は run の秒と同じ目盛り: 初めと
+    // 終わりの日の点（run の秒の中央値）から引いた目盛り（y = 下の端 − 秒 × 1 秒の高さ）に、終わりの日の待ちの中央値を当てた y。
+    // 待ちだけの目盛りで描けば、ここから大きく外れる（作り物の待ち 13 秒は、待ちだけなら上の端 20 秒の 0.65 の高さ）。
+    let labels: Vec<_> = placed
+        .texts
+        .iter()
+        .filter(|t| t.text == "runner 待ち")
+        .collect();
+    assert_eq!(labels.len(), 8);
+    for (card, label) in labels.iter().enumerate() {
+        let (first, last) = (placed.points[card * 8], placed.points[card * 8 + 7]);
+        let seconds = |p: &trends_screen::Point| answer.days[p.day].median_duration_seconds as f32;
+        let (y1, y2) = (first.rect.center().y, last.rect.center().y);
+        let per_second = (y1 - y2) / (seconds(&last) - seconds(&first));
+        let bottom = y1 + per_second * seconds(&first);
+        let wait = answer.days[last.day]
+            .median_wait_seconds
+            .expect("待ちの分かる日") as f32;
+        let want = bottom - per_second * wait;
+        assert!(
+            (label.pos.y - want).abs() < 0.5,
+            "{card}: {:?} want y {want}",
+            label.pos
+        );
+        // run の秒は待ちを含むので、札は終わりの日の run の秒の点より下（y が大きい）。
+        assert!(label.pos.y > y2, "{card}");
+    }
     // 点の当たりは、その日の答え。
     let p = placed.points[0];
     assert_eq!(placed.point(p.rect.center()), Some(p.day));
@@ -2051,6 +2077,40 @@ fn 推移の下の行の図の見方は_どの幅でも送りの字と_ほか_n_
                 if width == 1920.0 {
                     assert_eq!(lines.len(), 1, "{at}");
                 }
+            }
+        }
+    }
+}
+
+#[test]
+fn 推移の図の右の_runner_待ちの札は_どの幅でも言葉でも札の板の内に収まる() {
+    // 字の所は、描いた字の所（accesskit）で見る（幅の見積もりで測ると、作りの写しになる）。右に 8 点は残す: 札の板の
+    // 角の丸み（16 点）の縦の内に字が来ても、丸みの縁に掛からないように（板の内の余白 PAD の 20 点よりは小さい）。
+    for (hash, label) in [
+        ("#view=trends", "runner 待ち"),
+        ("#view=trends&lang=en", "runner wait"),
+    ] {
+        for width in [1000.0, 1300.0, 1301.0, 1920.0] {
+            let at = format!("{hash} {width}");
+            let harness = harness(loaded_all(hash), width, 960.0);
+            let placed = trends_layout(&harness);
+            let drawn: Vec<Rect> = harness
+                .query_all_by_label(label)
+                .map(|node| node.rect())
+                .collect();
+            assert_eq!(drawn.len(), placed.drawn, "{at}");
+            for rect in drawn {
+                let card = placed
+                    .scene
+                    .panels
+                    .iter()
+                    .find(|p| p.rect.contains(rect.left_center()))
+                    .expect(&at);
+                assert!(
+                    rect.max.x <= card.rect.max.x - 8.0,
+                    "{at}: {rect:?} {:?}",
+                    card.rect
+                );
             }
         }
     }
