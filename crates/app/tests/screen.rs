@@ -17,7 +17,7 @@ use stopwatch_view_app::theme;
 use stopwatch_view_app::timeline::{
     BADGE_SIZE, Chips, Input, Layout, Measure, badge_width, layout,
 };
-use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS, ticks};
+use stopwatch_view_app::trends::{self as trends_screen, TOP_CARDS, legend_lines, ticks};
 use stopwatch_view_app::{App, Request, View};
 use stopwatch_view_core::api::{
     AttemptDetail, JobRow, RunAnswer, RunRow, Span, StepRow, TimelinesAnswer, TrendsAnswer,
@@ -1986,6 +1986,110 @@ fn ほか_n_個で札をみな出し_ホイールで段を送る() {
         harness
             .query_by_label("4〜12 個目 / 12 個（ホイールで送る）")
             .is_some()
+    );
+}
+
+#[test]
+fn 推移の下の行の図の見方は_どの幅でも送りの字と_ほか_n_個の札に重ならず_狭い画面では_2_行に折る() {
+    // 札 12 枚（「ほか 3 個」の札が出る）。2 列なら送りの字も出る。字の所は、描いた字の所（accesskit）で見る。
+    for (hash, legend) in [
+        ("#view=trends", "線 = "),
+        ("#view=trends&lang=en", "line = "),
+    ] {
+        for expanded in [false, true] {
+            for width in [
+                1000.0, 1100.0, 1200.0, 1280.0, 1300.0, 1400.0, 1600.0, 1920.0,
+            ] {
+                let at = format!("{hash} {expanded} {width}");
+                let mut harness = harness(loaded_all(hash), width, 960.0);
+                if expanded {
+                    let more = trends_layout(&harness).more.unwrap();
+                    click(&mut harness, more.center());
+                }
+                let placed = trends_layout(&harness);
+                let lines: Vec<_> = placed
+                    .texts
+                    .iter()
+                    .filter(|t| t.pos.y > placed.grid.max.y && t.pos.x < width / 3.0)
+                    .collect();
+                assert!(
+                    !lines.is_empty() && lines[0].text.starts_with(legend),
+                    "{at}"
+                );
+                // 字は欠けない（切らない）。折れば 10 点。
+                assert!(lines.iter().all(|t| !t.text.contains('…')), "{at}");
+                let mut others: Vec<Rect> = placed.more.into_iter().collect();
+                if placed.rows > placed.visible_rows {
+                    let range = placed
+                        .texts
+                        .iter()
+                        .find(|t| t.text.contains("個目") || t.text.contains(" of "))
+                        .expect(&at);
+                    others.push(harness.query_by_label(&range.text).expect(&at).rect());
+                }
+                assert!(!others.is_empty(), "{at}");
+                for line in &lines {
+                    let rect = harness.query_by_label(&line.text).expect(&at).rect();
+                    assert!(
+                        rect.min.y >= placed.grid.max.y && rect.max.y <= 960.0,
+                        "{at}"
+                    );
+                    for r in &others {
+                        assert!(!rect.intersects(*r), "{at}: {rect:?} {r:?}");
+                    }
+                }
+                // 1000 点は 2 行、1920 点は 1 行。
+                assert!(
+                    lines
+                        .iter()
+                        .all(|t| t.size == if lines.len() == 2 { 10.0 } else { 11.0 }),
+                    "{at}"
+                );
+                if width == 1000.0 {
+                    assert_eq!(lines.len(), 2, "{at}");
+                }
+                if width == 1920.0 {
+                    assert_eq!(lines.len(), 1, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn 図の見方は_入らなければ区切りで_2_行に折り_それでも入らない行は終わりを切る() {
+    let legend = "線 = 中ほど ・ 面 = p90 まで ・ 点線 = 待ちの中ほど";
+    let lines = |legend: &str, max: f32| {
+        let (lines, size) = legend_lines(legend, max);
+        (
+            lines
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+                .join(" / "),
+            size,
+        )
+    };
+    assert_eq!(lines(legend, 1000.0), (legend.to_owned(), 11.0));
+    // 折る時は 10 点にし、長い方の行がいちばん短くなる所で折る。区切りは行に残さない。
+    assert_eq!(
+        lines(legend, 200.0),
+        (
+            "線 = 中ほど ・ 面 = p90 まで / 点線 = 待ちの中ほど".to_owned(),
+            10.0
+        )
+    );
+    assert_eq!(
+        lines("a = 1 · b = 2 · c = 345678", 90.0),
+        ("a = 1 · b = 2 / c = 345678".to_owned(), 10.0)
+    );
+    let (clipped, size) = legend_lines(legend, 100.0);
+    assert_eq!(clipped.len(), 2);
+    assert!(clipped[0].ends_with('…') && clipped.iter().all(|l| estimate_width(l, size) <= 100.0));
+    // 区切りが無ければ 1 行のまま切る。
+    assert_eq!(
+        lines("線 = 日ごとの中ほど", 66.0),
+        ("線 = 日ご…".to_owned(), 11.0)
     );
 }
 

@@ -13,6 +13,8 @@
 //!   下に日の目盛り（初めと終わりに `MM-DD`）と、落ちた試みの在る日の「×」。
 //! - 点を押すと、その日（その地の 00:00〜24:00）を窓にして、その repo に絞った帯の画面へ。
 //! - 札は、repo と workflow の絞りに合う物だけ（結果では絞らない。上の段の結果の札は淡い）。
+//! - 下の行: 右に「ほか N 個 ▾」と送りの字（「1〜6 個目 / 9 個」）、左に図の見方。図の見方が右の字の手前に入らない狭い画面では、
+//!   見方の区切り（` ・ `）で 2 行に折り、少し小さくする（[`legend_lines`]）。
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{Align2, Pos2, Rect, pos2, vec2};
@@ -27,7 +29,8 @@ use crate::i18n::Lang;
 use crate::scene::{Area, Instance, Kind, Panel, Scene};
 use crate::theme;
 use crate::timeline::{
-    Bar, Chips, LAPTOP, PERIOD_X, Period, Text, offset_text, span_chips, stamp, text, top_bar,
+    Bar, Chips, LAPTOP, PERIOD_X, Period, Text, clip_text, offset_text, span_chips, stamp, text,
+    top_bar,
 };
 
 /// 既定で出す札の数（3 列なら 3 段）。
@@ -39,6 +42,9 @@ const FOOT: f32 = 40.0;
 
 /// 札の内の余白（点）と、右に「待ち」を書く幅。
 const PAD: f32 = 20.0;
+/// 下の行の図の見方の字の大きさ（1 行の時と、2 行に折った時）。
+const LEGEND_SIZE: f32 = 11.0;
+const LEGEND_WRAPPED_SIZE: f32 = 10.0;
 const WAIT_LABEL: f32 = 30.0;
 
 /// 変わりに色を付ける境（%）。これより小さい変わりは、控えめな字の色。
@@ -321,15 +327,8 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         ));
     }
 
-    // ---- 下の行: 図の見方・送りの字・「ほか N 個」 ----
+    // ---- 下の行: 右から「ほか N 個」・送りの字、左に図の見方（右の字の手前まで） ----
     let foot_y = o.y + h - FOOT / 2.0;
-    texts.push(text(
-        pos2(o.x + 30.0, foot_y),
-        Align2::LEFT_CENTER,
-        lang.t("trends-legend"),
-        11.0,
-        theme::MUTE,
-    ));
     let mut more = None;
     let mut right = o.x + w - 30.0;
     if order.len() > TOP_CARDS {
@@ -357,18 +356,34 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
     if rows > visible_rows {
         let first = first_row * cols + 1;
         let last = ((first_row + visible_rows) * cols).min(listed);
+        let label = lang.f(
+            "cards-range",
+            &[
+                ("first", first.into()),
+                ("last", last.into()),
+                ("n", listed.into()),
+            ],
+        );
+        let width = estimate_width(&label, 11.0);
         texts.push(text(
             pos2(right, foot_y),
             Align2::RIGHT_CENTER,
-            lang.f(
-                "cards-range",
-                &[
-                    ("first", first.into()),
-                    ("last", last.into()),
-                    ("n", listed.into()),
-                ],
-            ),
+            label,
             11.0,
+            theme::MUTE,
+        ));
+        right -= width + 24.0;
+    }
+    let left = o.x + 30.0;
+    let (lines, size) = legend_lines(&lang.t("trends-legend"), right - left);
+    let step = size + 3.0;
+    let top = foot_y - step * (lines.len() - 1) as f32 / 2.0;
+    for (i, line) in lines.into_iter().enumerate() {
+        texts.push(text(
+            pos2(left, top + step * i as f32),
+            Align2::LEFT_CENTER,
+            line,
+            size,
             theme::MUTE,
         ));
     }
@@ -387,6 +402,33 @@ pub fn place(input: &Input<'_>, screen: Rect) -> Placed {
         more,
         points,
     }
+}
+
+/// 図の見方（`legend`）を、見積もりの幅（[`estimate_width`]）で `max` に収まる行に分け、行と字の大きさを返す。[`LEGEND_SIZE`] で
+/// 収まれば 1 行のまま。収まらなければ、[`LEGEND_WRAPPED_SIZE`] にして、見方の区切り（` ・ ` か ` · `）で、長い方の行がいちばん
+/// 短くなる所で 2 行に折る（区切りは行の頭と終わりに残さない）。それでも入らない行（区切りが無ければ 1 行）は、終わりを「…」に
+/// して切る（[`clip_text`]）。
+pub fn legend_lines(legend: &str, max: f32) -> (Vec<String>, f32) {
+    if estimate_width(legend, LEGEND_SIZE) <= max {
+        return (vec![legend.to_owned()], LEGEND_SIZE);
+    }
+    let Some(sep) = [" ・ ", " · "].into_iter().find(|sep| legend.contains(sep)) else {
+        return (vec![clip_text(legend, LEGEND_SIZE, max)], LEGEND_SIZE);
+    };
+    let size = LEGEND_WRAPPED_SIZE;
+    let items: Vec<&str> = legend.split(sep).collect();
+    let (first, second) = (1..items.len())
+        .map(|k| (items[..k].join(sep), items[k..].join(sep)))
+        .min_by(|a, b| {
+            let wider =
+                |(x, y): &(String, String)| estimate_width(x, size).max(estimate_width(y, size));
+            wider(a).total_cmp(&wider(b))
+        })
+        .expect("区切りが在るので 2 つ以上");
+    (
+        vec![clip_text(&first, size, max), clip_text(&second, size, max)],
+        size,
+    )
 }
 
 /// 札 1 枚。`mine` は、この (repo, workflow) の日（`days` の番号。日の順）。`slots` は、期間の日の並び。
