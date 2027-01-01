@@ -54,7 +54,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rust-toolchain.toml の版と、wasm32-unknown-unknown の target が入る。
+      # rust-toolchain.toml のバージョンと、wasm32-unknown-unknown の target が入る。
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       - run: cargo fmt --all --check
       # 塞ぐ呼び出し（clippy.toml の disallowed-methods）と、鍵を握ったままの await も、ここで落ちる。
@@ -75,7 +75,7 @@ jobs:
       - run: ci/test-docs-build.sh
       # image の取りのやり直し（ci/pull-image.sh）の試験。偽の docker で、途中で落ちる・止まる・在らない、を見る。
       - run: ci/test-pull-image.sh
-      # release の tag と版・CHANGELOG.md の節の突き合わせ（ci/check-release-version.sh。release の workflow が使う）の試験。
+      # release の tag とバージョン・CHANGELOG.md の節の突き合わせ（ci/check-release-version.sh。release の workflow が使う）の試験。
       - run: ci/test-check-release-version.sh
       # 同じ tag の image が無いかの確かめ（ci/check-image-absent.sh）の試験。偽の docker で打つ。
       - run: ci/test-check-image-absent.sh
@@ -87,15 +87,15 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # 生成した code の字の並びを、rust-toolchain.toml の版の rustfmt で整える。
+      # 生成した code の字の並びを、rust-toolchain.toml のバージョンの rustfmt で整える。
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       # 定義の写し（model/actions-stopwatch/）が、actions-stopwatch の tag（ci/upstream.env）の物と同じか。
       # tag の file の並びを GitHub の API で読むので、token をこの段にだけ渡す（認証の無い問いは、runner の IP ごとに数えられる）。
       - run: ci/check-model-copy.sh
         env:
           GITHUB_TOKEN: ${{ github.token }}
-      # cache の key の頭に Smithy の版を入れる（下の restore-keys で、同じ版の cache だけを戻すため）。
-      - name: Smithy の版を読む
+      # cache の key の頭に Smithy のバージョンを入れる（下の restore-keys で、同じバージョンの cache だけを戻すため）。
+      - name: Smithy のバージョンを読む
         id: smithy
         run: |
           version=$(sed -n 's/^SMITHY_VERSION=//p' ci/gen.sh)
@@ -125,15 +125,15 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rust-toolchain.toml の版と、wasm32-unknown-unknown の target が入る。
+      # rust-toolchain.toml のバージョンと、wasm32-unknown-unknown の target が入る。
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
-      # wasm-bindgen の CLI（版は Cargo.lock の crate と同じ物。ci/build-web.sh が、版と target ごとの digest を固め、使うたびに見る）。
+      # wasm-bindgen の CLI（バージョンは Cargo.lock の crate と同じ物。ci/build-web.sh が、バージョンと target ごとの digest を固め、使うたびに見る）。
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/stopwatch-view-wasm-bindgen
           key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('ci/build-web.sh') }}
       # 画面（crates/app）を WebAssembly にして、server が埋め込む置き場（crates/server/web/）に置く。
-      # Cargo.lock の wasm-bindgen の版が、ci/build-web.sh の表に無ければ、ここで落ちる（表に digest を足す）。
+      # Cargo.lock の wasm-bindgen のバージョンが、ci/build-web.sh の表に無ければ、ここで落ちる（表に digest を足す）。
       - run: ci/build-web.sh
       # build した画面を埋め込んだ server の試験（job test は、代わりの物を埋め込んで流す）。
       # STOPWATCH_VIEW_EXPECT_WEB=built で、/healthz の web の欄が built であることも見る（tests/web.rs）。
@@ -152,7 +152,7 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # rust-toolchain.toml の版と、wasm32-unknown-unknown の target が入る。
+      # rust-toolchain.toml のバージョンと、wasm32-unknown-unknown の target が入る。
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       # wasm-bindgen の CLI（job web と同じ。この runner の target は aarch64-unknown-linux-gnu）。
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -174,7 +174,7 @@ jobs:
       - name: Node の依存を、lock のとおりに入れる
         working-directory: e2e
         run: pnpm install --frozen-lockfile
-      - name: Chromium の cache（版は lock の Playwright の版で決まる）
+      - name: Chromium の cache（バージョンは lock の Playwright のバージョンで決まる）
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -215,7 +215,7 @@ jobs:
         run: |
           mapfile -t contexts <"$RUNNER_TEMP/contexts.txt"
           docker build "${contexts[@]}" --provenance=false --sbom=false -t stopwatch-view:ci -f Containerfile .
-      - name: gitleaks を入れる（版と checksum を固定）
+      - name: gitleaks を入れる（バージョンと checksum を固定）
         run: |
           curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
@@ -236,9 +236,9 @@ jobs:
       # cargo-deny は cargo metadata で依存を読む。
       - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
       # cargo-deny-action は使わない。流すたびに Docker Hub の image から自分を作るので、Docker Hub が断ると
-      # （429）、code と関わりなく落ちる。release の binary を、版と checksum を固定して置く
+      # （429）、code と関わりなく落ちる。release の binary を、バージョンと checksum を固定して置く
       # （上げ方は docs/src/development.md）。取りだけを 3 度まで取り直し、checksum の違いはすぐ落とす。
-      - name: cargo-deny を入れる（版と checksum を固定）
+      - name: cargo-deny を入れる（バージョンと checksum を固定）
         env:
           CARGO_DENY_VERSION: 0.22.0
           CARGO_DENY_SHA256: 98c56e6a408bfa5c3c60744b6015aaa6aa08f743fdeb88386d06fca035bb1786

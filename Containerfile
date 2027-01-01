@@ -2,7 +2,7 @@
 # 動かす段は空の image に binary 1 つと /licenses（配る時に添える許しの文。画面の分は server が /licenses/ のパスでも返す）だけを置く。
 # server は crates/server（package stopwatch-view・binary stopwatch-view-server）。image の中の path は /stopwatch-view-server。
 # data も鍵も持たない（volume も付けない）。
-# build の段の Rust の版は rust-toolchain.toml と合わせる（合わないと、build の中で別の版を取りに行く）。
+# build の段の Rust のバージョンは rust-toolchain.toml と合わせる（合わないと、build の中で別のバージョンを取りに行く）。
 # image は、Docker の公式の image の写し（Amazon の ECR Public）から取る。Docker Hub は、CI の runner の共用の login が断られると、
 # code と関わりなく build が落ちる。digest は Docker Hub の物と同じ。ECR Public が取りの量の上限で断った時は、CI が同じ digest を
 # mirror.gcr.io から取って build に渡す（ci/pull-image.sh の --contexts）。上げ方は docs/src/development.md の「道具」。
@@ -10,7 +10,7 @@ FROM public.ecr.aws/docker/library/rust:1.100.0-alpine@sha256:8d0e82abfdf9a38071
 # bash と curl は ci/build-web.sh が使う（wasm-bindgen の CLI を取る）。tar・gzip・sha256sum・awk は、alpine に初めから在る物（busybox）で足りる。
 RUN apk add --no-cache musl-dev bash curl
 # cargo-about（第三者の許しの文の一覧を作る道具）の release の binary。digest を確かめてから置く。
-# 版を上げる時は、版と 2 つの digest（release の *.sha256 の字）を一緒に替える。
+# バージョンを上げる時は、バージョンと 2 つの digest（release の *.sha256 の字）を一緒に替える。
 RUN set -eu; arch="$(uname -m)"; \
     case "$arch" in \
       aarch64) sum=eb4d9ff6ebd2518152a8308729431a04b3836e71d2bd5ead7aea69f91a71162e ;; \

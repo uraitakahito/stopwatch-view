@@ -1,6 +1,6 @@
 # 変えたこと
 
-版ごとに、画面と、読む先（actions-stopwatch）の要る版と、動かし方（設定・image）が変わったかを書きます。release の workflow は、tag の版の節（`## <版>`）が無いと何も出しません（`ci/check-release-version.sh`）。
+バージョンごとに、画面と、読む先（actions-stopwatch）の要るバージョンと、動かし方（設定・image）が変わったかを書きます。release の workflow は、tag のバージョンの節（`## <バージョン>`）が無いと何も出しません（`ci/check-release-version.sh`）。
 
 ## 0.2.3
 
