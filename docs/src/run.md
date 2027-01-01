@@ -4,7 +4,7 @@ release の image を、container ランタイムで動かします。Docker で
 
 | 物 | 値 |
 |---|---|
-| image | `ghcr.io/uraitakahito/stopwatch-view:latest`（いちばん新しい版。版ごとの名 `ghcr.io/uraitakahito/stopwatch-view:v<version>` も在り、release に digest があります。CPU は arm64 だけで、amd64 の image は出していません） |
+| image | `ghcr.io/uraitakahito/stopwatch-view:latest`（いちばん新しいバージョン。バージョンごとの名 `ghcr.io/uraitakahito/stopwatch-view:v<version>` も在り、release に digest があります。CPU は arm64 だけで、amd64 の image は出していません） |
 | container | `stopwatch-view`（`127.0.0.1:8820` → 中の 8820。メモリは 200 MiB（Apple Container で付けられる下限）、CPU は 1） |
 | URL | host のブラウザから `http://127.0.0.1:8820/`（画面） |
 | data | 無い（DB も volume も持たない。鍵も token も持たない） |
@@ -37,7 +37,7 @@ release の image を、container ランタイムで動かします。Docker で
 
 ## 起動する
 
-初めて作る時の 2 行です。もう `stopwatch-view` の container が在る時は打ちません（名と口がぶつかって止まります）。止まっているだけなら下の「停止と再起動」の `docker start`、版を替えるなら「版を上げる」です。上の「設定」の、名で引くための用意を先にします。
+初めて作る時の 2 行です。もう `stopwatch-view` の container が在る時は打ちません（名と口がぶつかって止まります）。止まっているだけなら下の「停止と再起動」の `docker start`、バージョンを替えるなら「バージョンを上げる」です。上の「設定」の、名で引くための用意を先にします。
 
 **Docker・Podman**: network `actions-stopwatch` が無いと、`docker run` は止まります。
 
@@ -53,7 +53,7 @@ container image pull ghcr.io/uraitakahito/stopwatch-view:latest
 container run -d --name stopwatch-view -p 127.0.0.1:8820:8820 -m 200M --cpus 1 -e STOPWATCH_VIEW_UPSTREAM=http://actions-stopwatch.box:8809 ghcr.io/uraitakahito/stopwatch-view:latest
 ```
 
-`latest` は、いちばん新しい版（rc でない）を指す名で、版を出すたびに、release の workflow が終わった時に替わります。版を決めて起動するなら、`latest` を `v<version>`（例 `v0.1.0`）に替えて打ちます。起動した版は「確かめる」の 2 の `version` で見ます。
+`latest` は、いちばん新しいバージョン（rc でない）を指す名で、バージョンを出すたびに、release の workflow が終わった時に替わります。バージョンを決めて起動するなら、`latest` を `v<version>`（例 `v0.1.0`）に替えて打ちます。起動したバージョンは「確かめる」の 2 の `version` で見ます。
 
 - actions-stopwatch より先に起動してもかまいません（その時には接続しないので、止まらずに動き、画面は読めるまで訳を出します）。
 
@@ -71,12 +71,15 @@ docker start stopwatch-view
 
 - host を再起動すると止まったままになります。container ランタイムを起動し（Apple Container なら `container system start` を打ち）、`docker start stopwatch-view` を打って、「確かめる」をします。
 
-## 版を上げる
+<!-- 前の見出し「版を上げる」へのリンク（出した release の文と、動かす環境の設定に在る）の着く所。消さない。 -->
+<div id="版を上げる"></div>
 
-新しい版は、GitHub の [release](https://github.com/uraitakahito/stopwatch-view/releases) に出ます。data を持たないので、写しも移行も要りません。止めてから起動するまでの間は、画面が開けません。
+## バージョンを上げる
 
-1. 今の版を見る: `curl -fsS http://127.0.0.1:8820/healthz` の `version`。
-2. [CHANGELOG.md](https://github.com/uraitakahito/stopwatch-view/blob/main/CHANGELOG.md) の、今の版より後から上げる版までの節を読みます。各節の「動かし方」の行に、その版に上げる時に替える物（image・設定・container の名・口）を書いてあります。替える物があれば、5 の命令をそれに合わせます。
+新しいバージョンは、GitHub の [release](https://github.com/uraitakahito/stopwatch-view/releases) に出ます。data を持たないので、写しも移行も要りません。止めてから起動するまでの間は、画面が開けません。
+
+1. 今のバージョンを見る: `curl -fsS http://127.0.0.1:8820/healthz` の `version`。
+2. [CHANGELOG.md](https://github.com/uraitakahito/stopwatch-view/blob/main/CHANGELOG.md) の、今のバージョンより後から上げるバージョンまでの節を読みます。各節の「動かし方」の行に、そのバージョンに上げる時に替える物（image・設定・container の名・口）を書いてあります。替える物があれば、5 の命令をそれに合わせます。
 3. image を取り、digest を見ます:
 
    ```sh
@@ -90,7 +93,7 @@ docker start stopwatch-view
    container image inspect ghcr.io/uraitakahito/stopwatch-view:latest | grep -o '"digest" *: *"sha256:[0-9a-f]*"'   # release の digest がこの中にあるか
    ```
 
-   release の digest が無ければ、その image は使いません。上げる版を決めて取るなら、`latest` を `v<version>` に替えます（5 も同じ字にします）。
+   release の digest が無ければ、その image は使いません。上げるバージョンを決めて取るなら、`latest` を `v<version>` に替えます（5 も同じ字にします）。
 4. 止めて消します:
 
    ```sh
@@ -98,18 +101,18 @@ docker start stopwatch-view
    docker rm stopwatch-view
    ```
 
-5. 新しい版で、「起動する」の `docker run`（Apple Container なら `container run`）を打ちます（3 で `v<version>` を取ったなら、末尾の `latest` も同じ字に替えます）。
-6. 「確かめる」の 1〜4 をします。2 の `version` が上げた版なら、上がっています。
+5. 新しいバージョンで、「起動する」の `docker run`（Apple Container なら `container run`）を打ちます（3 で `v<version>` を取ったなら、末尾の `latest` も同じ字に替えます）。
+6. 「確かめる」の 1〜4 をします。2 の `version` が上げたバージョンなら、上がっています。
 7. 開いたままのブラウザの画面を読み込み直します。
 
 ## 戻す
 
-前の版で、「版を上げる」の 3〜7 をします（data を持たないので、戻す物はありません）。3 と 5 の `latest` は戻す先の版 `v<version>` に替えます（`latest` はいちばん新しい版を指すので、前の版になりません）。
+前のバージョンで、「バージョンを上げる」の 3〜7 をします（data を持たないので、戻す物はありません）。3 と 5 の `latest` は戻す先のバージョン `v<version>` に替えます（`latest` はいちばん新しいバージョンを指すので、前のバージョンになりません）。
 
 ## 確かめる
 
 1. `docker ps`（Apple Container なら `container list`）に `stopwatch-view` が出る。
-2. `curl -fsS http://127.0.0.1:8820/healthz` が `{"now":"…","status":"ok","version":"<version>","web":"built"}` の中身を返す（`version` が起動した版。**`web` が `built`**: 埋め込んだ画面が build した物。`placeholder` なら、画面の入っていない image）。これは stopwatch-view 自身が生きているかで、actions-stopwatch には接続しません。
+2. `curl -fsS http://127.0.0.1:8820/healthz` が `{"now":"…","status":"ok","version":"<version>","web":"built"}` の中身を返す（`version` が起動したバージョン。**`web` が `built`**: 埋め込んだ画面が build した物。`placeholder` なら、画面の入っていない image）。これは stopwatch-view 自身が生きているかで、actions-stopwatch には接続しません。
 3. `lsof -nP -iTCP:8820 -sTCP:LISTEN` が `127.0.0.1:8820` だけを出す（`*:` で始まる行があれば LAN に開いている）。Linux の Docker のように、root の process が待ち受けるランタイムでは、頭に `sudo` を付ける（付けないと何も出ない）。
 4. ブラウザで `http://127.0.0.1:8820/` を開き、タイムラインが出る（[画面](screen.md)）。読めない訳が出る時は、`docker logs stopwatch-view` を読みます。頭の行は `stopwatch-view <version> listen=0.0.0.0:8820 upstream=http://actions-stopwatch.box:8809` です。
 
@@ -136,7 +139,7 @@ curl -s http://127.0.0.1:18820/healthz
 # {"now":"…","status":"ok","version":"0.1.0","web":"built"}
 ```
 
-起動時の記録の行には、版・待ち受ける所・接続先が出ます。
+起動時の記録の行には、バージョン・待ち受ける所・接続先が出ます。
 
 ```text
 stopwatch-view 0.1.0 listen=127.0.0.1:18820 upstream=http://127.0.0.1:8809

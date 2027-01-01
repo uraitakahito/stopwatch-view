@@ -30,10 +30,10 @@ expect() {
   fi
 }
 
-expect "いちばん新しい版（0.10.0 は 0.9.0 より新しい。字の順でなく版の順）" true v0.10.0
-expect "古い版" false v0.9.0
-expect "新しい版の後に出した、前の版の直し" false v0.8.5
-expect "rc は付けない（版が大きくても）" false v0.11.0-rc.1
+expect "いちばん新しいバージョン（0.10.0 は 0.9.0 より新しい。字の順でなくバージョンの順）" true v0.10.0
+expect "古いバージョン" false v0.9.0
+expect "新しいバージョンの後に出した、前のバージョンの直し" false v0.8.5
+expect "rc は付けない（バージョンが大きくても）" false v0.11.0-rc.1
 expect "rc は付けない" false v0.10.1-rc.1
 expect "repo に無い tag" NG v9.9.9
 expect "tag が空" NG ""

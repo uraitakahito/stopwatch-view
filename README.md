@@ -14,7 +14,7 @@ A screen that shows how long GitHub Actions runs and jobs waited for a runner an
 - [release を出す](https://uraitakahito.github.io/stopwatch-view/release.html)
 - [開発](https://uraitakahito.github.io/stopwatch-view/development.html)
 
-版ごとに変えたことは [CHANGELOG.md](CHANGELOG.md)。
+バージョンごとに変えたことは [CHANGELOG.md](CHANGELOG.md)。
 
 ## License
 

@@ -13,7 +13,7 @@ pub mod trends;
 /// 製品の名（画面の題・記録の行に出す字）。
 pub const NAME: &str = "stopwatch-view";
 
-/// 版（workspace の `Cargo.toml` の `version`）。
+/// バージョン（workspace の `Cargo.toml` の `version`）。
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
@@ -21,9 +21,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 名と版() {
+    fn 名とバージョン() {
         assert_eq!(NAME, "stopwatch-view");
-        // 版は `<数>.<数>.<数>` の形。
+        // バージョンは `<数>.<数>.<数>` の形。
         let parts: Vec<&str> = VERSION.split('.').collect();
         assert_eq!(parts.len(), 3, "{VERSION}");
         assert!(

@@ -1,14 +1,14 @@
 name: release
-# tag（v<版>）を打つと、image を作り、確かめてから、ghcr.io に置き、release を書く。
+# tag（v<バージョン>）を打つと、image を作り、確かめてから、ghcr.io に置き、release を書く。
 #
 # image は public になる。だから、確かめ（check）と置く（push）を別の job にし、
-#   - check: 書き込みの権限を持たない。tag と版・image の build・中身の一覧・設定・秘密の走査・動くかを見て、image を file にして渡す
+#   - check: 書き込みの権限を持たない。tag とバージョン・image の build・中身の一覧・設定・秘密の走査・動くかを見て、image を file にして渡す
 #   - push: check が通った時だけ動く。渡された file（確かめたその image）を、作り直さずに置き、release に digest と中身の一覧を書く
 # とする。確かめが 1 つでも落ちれば、push は動かず、何も外に出ない。image は手で出さない（docs/src/release.md の「release を出す」）。
 # stopwatch-view に CLI は無いので、release に付ける file も無い（許しの文は image の /licenses に入る）。
 #
-# どの tag も Containerfile で作り、空の image の中で動くかを見る。tag に「-rc.」の付く物（v<版>-rc.<n>）は、GitHub の pre-release にする。
-# release を書いた後、job latest が、いちばん新しい版（rc でない）なら、置いた image に名 latest も付ける（docs の「セットアップと起動」の「起動する」の命令が latest を取る）。
+# どの tag も Containerfile で作り、空の image の中で動くかを見る。tag に「-rc.」の付く物（v<バージョン>-rc.<n>）は、GitHub の pre-release にする。
+# release を書いた後、job latest が、いちばん新しいバージョン（rc でない）なら、置いた image に名 latest も付ける（docs の「セットアップと起動」の「起動する」の命令が latest を取る）。
 on:
   push:
     tags: ["v*"]
@@ -33,7 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: tag が Cargo.toml の版と CHANGELOG.md の節に合い、main の上にあるか
+      - name: tag が Cargo.toml のバージョンと CHANGELOG.md の節に合い、main の上にあるか
         run: |
           ci/check-release-version.sh "$GITHUB_REF_NAME"
           git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "tag が main の上に無い" >&2; exit 1; }
@@ -50,7 +50,7 @@ jobs:
             --label "org.opencontainers.image.version=${GITHUB_REF_NAME#v}" \
             --label "org.opencontainers.image.revision=$GITHUB_SHA" \
             .
-      - name: gitleaks を入れる（版と checksum を固定）
+      - name: gitleaks を入れる（バージョンと checksum を固定）
         run: |
           curl -fsSL -o "$RUNNER_TEMP/gitleaks.tar.gz" \
             "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz"
@@ -136,12 +136,12 @@ jobs:
             echo "digest: \`$DIGEST\`"
             echo
             case "$GITHUB_REF_NAME" in
-              *-rc.*) echo "rc: 次の版の候補（pre-release）。"; echo ;;
+              *-rc.*) echo "rc: 次のバージョンの候補（pre-release）。"; echo ;;
             esac
-            # CHANGELOG.md の、この版の節（`## <版>` の次の行から、次の `## ` の前まで）。節の在ることは job check が見た。
+            # CHANGELOG.md の、このバージョンの節（`## <バージョン>` の次の行から、次の `## ` の前まで）。節の在ることは job check が見た。
             awk -v head="## $version" '$0 == head { on = 1; next } on && /^## / { exit } on' CHANGELOG.md
             echo
-            echo "動かし方は [セットアップと起動](https://uraitakahito.github.io/stopwatch-view/run.html)・上げ方は [版を上げる](https://uraitakahito.github.io/stopwatch-view/run.html#版を上げる)。"
+            echo "動かし方は [セットアップと起動](https://uraitakahito.github.io/stopwatch-view/run.html)・上げ方は [バージョンを上げる](https://uraitakahito.github.io/stopwatch-view/run.html#バージョンを上げる)。"
             echo
             cat out/image-report.md
           } > notes.md
@@ -150,8 +150,8 @@ jobs:
           prerelease=()
           case "$GITHUB_REF_NAME" in *-rc.*) prerelease=(--prerelease) ;; esac
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" --notes-file notes.md --verify-tag "${prerelease[@]}"
-  # 置いた版の image に、名 latest も付ける。release を書いた後の別の job にしてある: ここで落ちても、版の image と release は
-  # もう出ていて、この job だけを流し直せる（push の job を流し直すと、版の tag が「もうある」で止まる）。
+  # 置いたバージョンの image に、名 latest も付ける。release を書いた後の別の job にしてある: ここで落ちても、バージョンの image と release は
+  # もう出ていて、この job だけを流し直せる（push の job を流し直すと、バージョンの tag が「もうある」で止まる）。
   latest:
     needs: push
     runs-on: ubuntu-24.04-arm
@@ -163,17 +163,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      # 置く直前に、その時の tag で判じる。rc と、新しい版の tag がもう在る時（前の版の直し・続けて打った tag・後から流し直した古い版）は付けない
-      # （latest を古い版へ戻さない）。
-      - name: いちばん新しい版か
+      # 置く直前に、その時の tag で判じる。rc と、新しいバージョンの tag がもう在る時（前のバージョンの直し・続けて打った tag・後から流し直した古いバージョン）は付けない
+      # （latest を古いバージョンへ戻さない）。
+      - name: いちばん新しいバージョンか
         id: newest
         run: |
           newest=$(ci/is-newest-release.sh "$GITHUB_REF_NAME")
           echo "newest=$newest" >> "$GITHUB_OUTPUT"
-          echo "${GITHUB_REF_NAME}: いちばん新しい版か ${newest}"
+          echo "${GITHUB_REF_NAME}: いちばん新しいバージョンか ${newest}"
       # 置いた manifest を、作り直さずに名 latest でも指す（--prefer-index=false: 既定では単一の manifest を list で包み、digest が替わる）。
-      # その後、latest を取り直し、latest の digest が版の digest と同じかを見る。
-      - name: latest を置き、取り直して版と同じ digest かを見る
+      # その後、latest を取り直し、latest の digest がバージョンの digest と同じかを見る。
+      - name: latest を置き、取り直してバージョンと同じ digest かを見る
         if: steps.newest.outputs.newest == 'true'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -184,6 +184,6 @@ jobs:
           echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker buildx imagetools create --prefer-index=false --tag "$IMAGE:latest" "$IMAGE@$DIGEST"
           docker pull "$IMAGE:latest" | tee "$RUNNER_TEMP/latest.txt"
-          grep -qF "Digest: $DIGEST" "$RUNNER_TEMP/latest.txt" || { echo "latest が、置いた版（$DIGEST）と違う digest を指す" >&2; exit 1; }
+          grep -qF "Digest: $DIGEST" "$RUNNER_TEMP/latest.txt" || { echo "latest が、置いたバージョン（$DIGEST）と違う digest を指す" >&2; exit 1; }
           docker logout ghcr.io
           echo "latest: \`$IMAGE:latest\` は $GITHUB_REF_NAME（$DIGEST）を指す" >> "$GITHUB_STEP_SUMMARY"

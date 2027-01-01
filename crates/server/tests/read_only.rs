@@ -1,7 +1,7 @@
 //! server は actions-stopwatch を読むだけ: 呼ぶ側の crate（`crates/actions-stopwatch-client/`）の操作のうち、読む物
 //! （[`ALLOWED`]）のほかを、server の code（`src/` の下の `*.rs`）が呼んでいないかを、字で見る。
 //!
-//! 操作の名は、生成した crate の `src/operation/` の file の名（`put_repo.rs` など）から取る。だから、actions-stopwatch の版を上げて
+//! 操作の名は、生成した crate の `src/operation/` の file の名（`put_repo.rs` など）から取る。だから、actions-stopwatch のバージョンを上げて
 //! 書く操作が増えても、ここを書き換えずに当たる。見るのは、client の操作を作る呼び出し（`.put_repo(`）と、操作の module の
 //! 名指し（`put_repo::`）。字で見るだけなので、別の名で包んだ呼び出しは見えない（そういう包みを書かない）。
 // 試験の道具は同期で書く（clippy.toml の断りを外す）。

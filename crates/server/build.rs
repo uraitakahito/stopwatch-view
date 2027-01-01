@@ -57,7 +57,7 @@ fn placeholder_js() -> String {
     )
 }
 
-/// 代わりの wasm。頭（`\0asm` と版）と、訳を書いた名付きの節（custom section）だけの、中身の無い module。
+/// 代わりの wasm。頭（`\0asm` とバージョン）と、訳を書いた名付きの節（custom section）だけの、中身の無い module。
 fn placeholder_wasm() -> Vec<u8> {
     let name = b"stopwatch-view";
     let mut section = leb128(name.len());

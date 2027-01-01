@@ -9,11 +9,11 @@
 #   ci/gen.sh --lock    生成器とその依存の jar の一覧（model/smithy-lock.json。smithy lock が書く）を作り直す。
 #                       model/smithy-build.json の Maven の依存か取り先（.maven.repositories）を変えたら流し、一緒に commit する
 #                       （Smithy の CLI が、取り先の並びの順に聞く）
-# 要る物: curl（8.1 から。取り損ねの host を出すため）・unzip・jq・shasum か（sha256sum と sha1sum）・rustfmt（rustup。rust-toolchain.toml の版）。Smithy の CLI は JRE を同梱しているので、Java は要らない。
-# 生成器の版は model/smithy-build.json に書く。そこに名指した Maven の物は、公開から 2 日たっていなければ使わない。
-# 生成器とその依存の jar は、model/smithy-lock.json の一覧（版と sha1）のとおりに取って確かめ、Smithy の CLI に classpath で渡す
+# 要る物: curl（8.1 から。取り損ねの host を出すため）・unzip・jq・shasum か（sha256sum と sha1sum）・rustfmt（rustup。rust-toolchain.toml のバージョン）。Smithy の CLI は JRE を同梱しているので、Java は要らない。
+# 生成器のバージョンは model/smithy-build.json に書く。そこに名指した Maven の物は、公開から 2 日たっていなければ使わない。
+# 生成器とその依存の jar は、model/smithy-lock.json の一覧（バージョンと sha1）のとおりに取って確かめ、Smithy の CLI に classpath で渡す
 # （下の 3。Smithy の CLI には Maven で依存を解かせない）。
-# 作るのは repo の中（model/build。git は無視）。字の並びは rust-toolchain.toml の版の rustfmt で整える（下の 4）。
+# 作るのは repo の中（model/build。git は無視）。字の並びは rust-toolchain.toml のバージョンの rustfmt で整える（下の 4）。
 # 作り方は actions-stopwatch の ci/gen.sh と同じ。違うのは、作る crate が呼ぶ側の 1 つだけなこと・定義を壊す変わりの比べ（--diff）を
 # 持たないこと（定義の持ち主は actions-stopwatch）・作った crate の Cargo.toml に publish = false を足すこと。
 # macOS の bash（3.2）でも動く書き方にする。
@@ -21,7 +21,7 @@ set -euo pipefail
 
 SMITHY_VERSION=1.74.1
 # release の digest（https://github.com/smithy-lang/smithy/releases/tag/1.74.1）。
-# 版は model/smithy-build.json の trait の package（smithy-aws-traits など）と同じにする。上げる時は 2 か所と digest を一緒に替える。
+# バージョンは model/smithy-build.json の trait の package（smithy-aws-traits など）と同じにする。上げる時は 2 か所と digest を一緒に替える。
 # 上げたら、下の smithy_cp が寄りかかる CLI の形（lib/*.jar・bin/java・main class の software.amazon.smithy.cli.SmithyCli・
 # 依存の空な設定で classpath の定義を読むこと）が変わっていないかも見る（変われば --check が落ちる）。
 sha_for() {
@@ -140,7 +140,7 @@ fetch_smithy_cli() {
   curl_zip -H "@$auth" -H 'Accept: application/octet-stream' -o "$out" "$asset"
   rm -f "$auth"
 }
-# 1. Smithy の CLI を取る（版と digest を確かめ、cache に置く）。
+# 1. Smithy の CLI を取る（バージョンと digest を確かめ、cache に置く）。
 os=$(uname -s | tr '[:upper:]' '[:lower:]')
 arch=$(uname -m)
 [ "$arch" = arm64 ] && arch=aarch64
@@ -164,7 +164,7 @@ unzip -q -o "$zip" -d "$cache"
 [ -x "$smithy" ] || ng "Smithy の CLI の zip に bin/smithy が無い"
 
 # 2. 生成器（Maven の物）が、公開から 2 日たっているか。
-# 依存は JSON として読む（.maven.dependencies）。どれも group:artifact:版 の形でなければ断る。
+# 依存は JSON として読む（.maven.dependencies）。どれも group:artifact:バージョン の形でなければ断る。
 # 公開の時刻は増えないので、一度 2 日を越えたと見た物は、cache に印を置き、次からは Maven Central に聞かない
 # （CI で何度も流すと、Maven Central が 429 で断ることがあった）。
 now=$(date -u +%s)
@@ -205,7 +205,7 @@ if $lock_mode; then
 fi
 
 # 3. 生成器とその依存の jar を、model/smithy-lock.json の一覧のとおりに取り、sha1 を見て、classpath にする。
-# Smithy の CLI に Maven で依存を解かせると、smithy-rs の生成器の POM が名指す、無い版（kotlin-stdlib-jdk8 の unspecified）の POM を
+# Smithy の CLI に Maven で依存を解かせると、smithy-rs の生成器の POM が名指す、無いバージョン（kotlin-stdlib-jdk8 の unspecified）の POM を
 # 毎回 Maven Central に聞きに行く。404 なら捨てるが、429・5xx・時間切れだと「Failed to collect dependencies」で落ちる。
 # 無い物は ~/.m2 の cache にも残らないので、cache でも防げない。一覧の jar を取るのは cache に無い時だけで、取る物はみな在る。
 # 一覧が古いかは、名指した依存が一覧に在るかでだけ見る。依存を抜いた時も --lock で作り直す（抜いた jar が classpath に残るため）。
@@ -289,7 +289,7 @@ for pair in $crates; do
   out="$root/$dir"
   [ -f "$made/Cargo.toml" ] || ng "$plugin の crate が作られていない"
   # 字の並びを整える。生成器も cargo fmt を流すが、作る folder が workspace の外の扱いになって落ちる（warning で続く）ので、
-  # ここで rustfmt を直に流す。repo の中で打つので、rust-toolchain.toml の版の rustfmt が使われる。
+  # ここで rustfmt を直に流す。repo の中で打つので、rust-toolchain.toml のバージョンの rustfmt が使われる。
   (cd "$root" && find "$made" -name '*.rs' -print0 | xargs -0 rustfmt --edition 2021) || ng "rustfmt が落ちた（${plugin}）"
   # 生成した crate には clippy を掛けない。server の crate が引くので、`cargo clippy` は生成した crate も workspace の member として見る。
   # 生成器が付ける断り（lib.rs の頭の allow）は、新しい Rust の lint に追いつかないので、clippy の lint をまとめて外す 1 行を、頭に足す。
