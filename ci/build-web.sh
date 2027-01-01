@@ -10,7 +10,7 @@
 # wasm-bindgen の CLI は、Cargo.lock の crate の wasm-bindgen と同じバージョンでなければ動かない。だからバージョンは Cargo.lock から読み、
 # そのバージョンの release の binary（https://github.com/wasm-bindgen/wasm-bindgen/releases）を、下の表の digest と突き合わせて
 # 取る（~/.cache/stopwatch-view-wasm-bindgen/<バージョン>/<target>/ に置き、使うたびに digest を見る）。
-# 表に無い「バージョン × target」は、取らずに止まる。依存のバージョンを上げて crate の wasm-bindgen が上がったら、表に足す（下の sha_for）。
+# 表に無い「バージョン × target」は、取らずに止まる。依存を上げて crate の wasm-bindgen のバージョンが上がったら、表に足す（下の sha_for）。
 # 環境変数 WASM_BINDGEN に CLI の path を渡すと、取りに行かずにそれを使う（バージョンが合わなければ止まる）。
 #
 # 取る target は、動かす環境の OS・CPU で選ぶ: macOS arm64 → aarch64-apple-darwin、Linux x86_64 → x86_64-unknown-linux-musl、
