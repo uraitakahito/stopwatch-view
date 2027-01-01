@@ -71,7 +71,7 @@ docker start stopwatch-view
 
 - host を再起動すると止まったままになります。container ランタイムを起動し（Apple Container なら `container system start` を打ち）、`docker start stopwatch-view` を打って、「確かめる」をします。
 
-<!-- 前の見出し「版を上げる」へのリンク（出した release の文と、roster の設定に取り込んだ写しに在る）の着く所。消さない。 -->
+<!-- 前の見出し「版を上げる」へのリンク（出した release の文と、動かす環境の設定に在る）の着く所。消さない。 -->
 <div id="版を上げる"></div>
 
 ## バージョンを上げる
